@@ -320,21 +320,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
         })
     }
 
-    pub fn tiles_with_render_positions_rev(
-        &self,
-    ) -> impl Iterator<Item = (&Tile<W>, Point<f64, Logical>)> + '_ {
-        let scale = self.scale;
-        self.tiles
-            .iter()
-            .zip(self.data.iter())
-            .rev()
-            .map(move |(tile, data)| {
-                let pos = data.logical_pos + tile.render_offset();
-                let pos = pos.to_physical_precise_round(scale).to_logical(scale);
-                (tile, pos)
-            })
-    }
-
     pub fn tiles_with_render_positions_mut(
         &mut self,
         round: bool,
@@ -1294,8 +1279,10 @@ impl<W: LayoutElement> FloatingSpace<W> {
         self.clear_stage_manager_thumb(dialog);
 
         let parent_pos = self.data[parent_idx].logical_pos;
-        let parent_size = self.tiles[parent_idx].tile_expected_or_current_size();
-        let dialog_size = self.tiles[dialog_idx].tile_expected_or_current_size();
+        // Use committed geometry here. Expected geometry can be one or more configures ahead of
+        // what is currently visible, which makes the dialog jump before the client catches up.
+        let parent_size = self.tiles[parent_idx].tile_size();
+        let dialog_size = self.tiles[dialog_idx].tile_size();
         let pos = parent_pos + (parent_size.to_point() - dialog_size.to_point()).downscale(2.);
         let pos = self.clamp_within_working_area(pos, dialog_size);
         self.data[dialog_idx].set_logical_pos(pos);
@@ -1412,11 +1399,8 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let Some(idx) = self.idx_of(id) else {
             return;
         };
-        if idx < self.tiles.len() - 1 {
-            let tile = self.tiles.remove(idx);
-            let data = self.data.remove(idx);
-            self.tiles.push(tile);
-            self.data.push(data);
+        if idx != 0 {
+            self.raise_window(idx, 0);
         }
     }
 

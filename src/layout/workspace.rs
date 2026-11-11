@@ -2081,38 +2081,25 @@ impl<W: LayoutElement> Workspace<W> {
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
         // This logic is consistent with tiles_with_render_positions().
         if self.is_floating_visible() {
-            // Modal overlays must be hit-tested before their parent, whose stage slot
-            // activation region often covers the whole dialog.
-            if let Some(state) = &self.stage_manager {
-                if let Some(rv) =
-                    self.floating
-                        .tiles_with_render_positions_rev()
-                        .find_map(|(tile, tile_pos)| {
-                            let id = tile.window().id();
-                            if !state.is_stage_child_of_active(self, id) {
-                                return None;
-                            }
-                            HitType::hit_tile(tile, tile_pos, pos)
-                        })
-                {
-                    return Some(rv);
-                }
-            }
-
             if let Some(rv) =
                 self.floating
-                    .tiles_with_render_positions_rev()
+                    .tiles_with_render_positions()
                     .find_map(|(tile, tile_pos)| {
                         let id = tile.window().id();
-                        if let Some(state) = &self.stage_manager {
-                            if state.is_stage_window(id)
+                        let hit = HitType::hit_tile(tile, tile_pos, pos)?;
+                        let parent_is_blocked = self.stage_manager.as_ref().is_some_and(|state| {
+                            state.is_stage_window(id)
                                 && !state.is_stage_child_of_active(self, id)
                                 && state.stage_parent_blocked_by_modal(self, id)
-                            {
-                                return None;
-                            }
+                        });
+                        if parent_is_blocked {
+                            // Keep the parent in hit-testing so clicks cannot pass through to an
+                            // unrelated window, but do not forward surface input to it. Activation
+                            // is redirected to the dialog by activate_window().
+                            Some((tile.window(), hit.1.to_activate()))
+                        } else {
+                            Some(hit)
                         }
-                        HitType::hit_tile(tile, tile_pos, pos)
                     })
             {
                 return Some(rv);
@@ -2168,7 +2155,12 @@ impl<W: LayoutElement> Workspace<W> {
     }
 
     pub fn update_window(&mut self, window: &W::Id, serial: Option<Serial>) {
-        if !self.floating.update_window(window, serial) {
+        if self.floating.update_window(window, serial) {
+            if let Some(state) = self.stage_manager.take() {
+                super::stage_manager::center_dialog_overlays(self, &state);
+                self.stage_manager = Some(state);
+            }
+        } else {
             self.scrolling.update_window(window, serial);
         }
     }
@@ -2263,18 +2255,21 @@ impl<W: LayoutElement> Workspace<W> {
         }
 
         let max_cast = self.stage_manager_max_cast();
-        let changed = if let Some(mut state) = self.stage_manager.take() {
+        let (changed, is_overlay) = if let Some(mut state) = self.stage_manager.take() {
             let changed = state.on_parent_changed(self, child.clone(), max_cast);
+            let is_overlay = state.is_stage_dialog(child);
             self.stage_manager = Some(state);
-            changed
+            (changed, is_overlay)
         } else {
-            false
+            (false, false)
         };
 
         if changed {
             self.stage_manager_save_active_sizes();
             self.apply_stage_manager_layout();
-            self.activate_window(child);
+            if is_overlay {
+                self.activate_window(child);
+            }
         }
 
         changed

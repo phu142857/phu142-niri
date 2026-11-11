@@ -378,13 +378,26 @@ impl<W: LayoutElement> StageManagerState<W> {
         id: W::Id,
         max_cast: usize,
     ) -> bool {
-        let Some(parent_id) = self.stage_parent_of(workspace, &id) else {
-            return false;
-        };
-        if !self.is_stage_window(&parent_id) {
+        if let Some(parent_id) = self.stage_parent_of(workspace, &id) {
+            if self.is_stage_window(&parent_id) {
+                self.open_stage_dialog(workspace, id, parent_id, max_cast);
+                return true;
+            }
+        }
+
+        // The child was detached from its stage parent, or reparented to a window outside the
+        // stage. Stop treating it as an overlay and put it through normal Stage Manager grouping.
+        if !self.is_stage_dialog(&id) {
             return false;
         }
-        self.open_stage_dialog(workspace, id, parent_id, max_cast);
+        self.stage_dialog_parents
+            .retain(|(dialog, _)| dialog != &id);
+        if let Some(active) = &mut self.active_group {
+            active.remove(&id);
+        }
+        let key = workspace.window_stack_group_key(&id);
+        self.insert_into_cast(workspace, id, key);
+        self.enforce_cast_limit(max_cast);
         true
     }
 
@@ -2048,6 +2061,13 @@ fn apply_stage_geometry<W: LayoutElement>(
 
     // Parent geometry must be final before positioning overlays. The vector is insertion-ordered,
     // so nested dialogs are centered after their own parent dialog.
+    center_dialog_overlays(workspace, state);
+}
+
+pub(super) fn center_dialog_overlays<W: LayoutElement>(
+    workspace: &mut Workspace<W>,
+    state: &StageManagerState<W>,
+) {
     for (dialog, parent) in &state.stage_dialog_parents {
         workspace
             .floating
@@ -2111,9 +2131,9 @@ fn set_stage_window_geometry<W: LayoutElement>(
     workspace.floating.clear_stage_manager_thumb(id);
     workspace
         .floating
-        .set_window_width(Some(id), SizeChange::SetFixed(size.w), true);
+        .set_window_width(Some(id), SizeChange::SetFixed(size.w), false);
     workspace
         .floating
-        .set_window_height(Some(id), SizeChange::SetFixed(size.h), true);
+        .set_window_height(Some(id), SizeChange::SetFixed(size.h), false);
     workspace.floating.set_tile_position(id, pos);
 }

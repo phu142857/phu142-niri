@@ -1424,8 +1424,8 @@ impl Op {
                 if update {
                     if let Some(new_parent_id) = new_parent_id {
                         layout.descendants_added(&new_parent_id);
-                        layout.stage_manager_on_parent_changed(&id);
                     }
+                    layout.stage_manager_on_parent_changed(&id);
                 }
             }
             Op::SetForcedSize { id, size } => {
@@ -3403,16 +3403,44 @@ fn stage_manager_dialog_overlays_parent_on_stage() {
     let (parent_pos, parent_size) = ws
         .tiles_with_render_positions()
         .find(|(tile, _, _)| tile.window().id() == &1)
-        .map(|(tile, pos, _)| (pos, tile.tile_expected_or_current_size()))
+        .map(|(tile, pos, _)| (pos, tile.tile_size()))
         .unwrap();
     let (dialog_pos, dialog_size) = ws
         .tiles_with_render_positions()
         .find(|(tile, _, _)| tile.window().id() == &2)
-        .map(|(tile, pos, _)| (pos, tile.tile_expected_or_current_size()))
+        .map(|(tile, pos, _)| (pos, tile.tile_size()))
         .unwrap();
-    let expected = parent_pos + (parent_size.to_point() - dialog_size.to_point()).downscale(2.);
-    assert!((dialog_pos.x - expected.x).abs() <= 1.);
-    assert!((dialog_pos.y - expected.y).abs() <= 1.);
+    let mut expected = parent_pos + (parent_size.to_point() - dialog_size.to_point()).downscale(2.);
+    let working_area = ws.working_area();
+    expected.x = expected.x.clamp(
+        working_area.loc.x,
+        working_area.loc.x + (working_area.size.w - dialog_size.w).max(0.),
+    );
+    expected.y = expected.y.clamp(
+        working_area.loc.y,
+        working_area.loc.y + (working_area.size.h - dialog_size.h).max(0.),
+    );
+    assert!(
+        (dialog_pos.x - expected.x).abs() <= 1.,
+        "dialog x {}, expected {}",
+        dialog_pos.x,
+        expected.x
+    );
+    assert!(
+        (dialog_pos.y - expected.y).abs() <= 1.,
+        "dialog y {}, expected {}",
+        dialog_pos.y,
+        expected.y
+    );
+
+    // Hit-testing must follow the same front-to-back order as rendering. The dialog overlaps its
+    // parent, so a point in its activation region must select the dialog rather than the parent.
+    let dialog_center = dialog_pos + dialog_size.to_point().downscale(2.);
+    assert_eq!(
+        ws.window_under(dialog_center)
+            .map(|(window, _)| window.id()),
+        Some(&2)
+    );
 
     check_ops_on_layout(&mut layout, [Op::CloseWindow(2)]);
     let (_, _, ws) = layout
@@ -3454,6 +3482,39 @@ fn stage_manager_late_parent_dialog_joins_parent_on_stage() {
     assert!(!ws.is_stage_manager_strip_window(&1));
     assert!(!ws.is_stage_manager_strip_window(&2));
     assert_eq!(ws.active_window().map(LayoutElement::id), Some(&2));
+}
+
+#[test]
+fn stage_manager_detached_dialog_returns_to_cast_strip() {
+    let ops = [
+        Op::AddOutput(0),
+        Op::AddWindow {
+            params: TestWindowParams {
+                is_floating: true,
+                ..TestWindowParams::new(1)
+            },
+        },
+        Op::AddWindow {
+            params: TestWindowParams {
+                is_floating: true,
+                parent_id: Some(1),
+                ..TestWindowParams::new(2)
+            },
+        },
+        Op::SetParent {
+            id: 2,
+            new_parent_id: None,
+        },
+    ];
+
+    let layout = check_ops_with_options(stage_manager_test_options(), ops);
+    let (_, _, ws) = layout
+        .workspaces()
+        .find(|(_, _, ws)| ws.has_window(&1))
+        .unwrap();
+
+    assert!(!ws.is_stage_manager_strip_window(&1));
+    assert!(ws.is_stage_manager_strip_window(&2));
 }
 
 #[test]
