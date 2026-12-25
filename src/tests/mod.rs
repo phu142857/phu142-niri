@@ -3,6 +3,7 @@ use fixture::Fixture;
 mod client;
 mod fixture;
 mod server;
+mod stage_manager;
 mod test_input_backend;
 
 mod animations;

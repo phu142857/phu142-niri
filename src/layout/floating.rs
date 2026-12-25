@@ -93,6 +93,9 @@ struct Data {
 
     /// Working area used for conversions.
     working_area: Rectangle<f64, Logical>,
+
+    /// Whether the position may leave the working area (thumbnails scrolled out of the strip).
+    unclamped: bool,
 }
 
 impl Data {
@@ -106,6 +109,7 @@ impl Data {
             logical_pos: Point::default(),
             size: Size::default(),
             working_area,
+            unclamped: false,
         };
         rv.update(tile);
         rv.set_logical_pos(logical_pos);
@@ -136,6 +140,11 @@ impl Data {
 
     fn recompute_logical_pos(&mut self) {
         let mut logical_pos = Self::scale_by_working_area(self.working_area, self.pos);
+
+        if self.unclamped {
+            self.logical_pos = logical_pos;
+            return;
+        }
 
         // Make sure the window doesn't go too much off-screen. Numbers taken from Mutter.
         let min_on_screen_hor = f64::clamp(self.size.w / 4., 10., 75.);
@@ -179,6 +188,7 @@ impl Data {
     }
 
     pub fn set_logical_pos(&mut self, logical_pos: Point<f64, Logical>) {
+        self.unclamped = false;
         self.pos = Self::logical_to_size_frac_in_working_area(self.working_area, logical_pos);
 
         // This will clamp the logical position to the current working area.
@@ -187,6 +197,14 @@ impl Data {
 
     pub fn center(&self) -> Point<f64, Logical> {
         self.logical_pos + self.size.downscale(2.)
+    }
+
+    /// Position and size a Stage Manager thumbnail, which may be partially scrolled out of view.
+    fn set_thumb_geometry(&mut self, rect: Rectangle<f64, Logical>) {
+        self.unclamped = true;
+        self.size = rect.size;
+        self.pos = Self::logical_to_size_frac_in_working_area(self.working_area, rect.loc);
+        self.recompute_logical_pos();
     }
 
     #[cfg(test)]
@@ -585,14 +603,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let tile_size = tile.tile_size();
 
         self.start_close_animation_for_tile(renderer, snapshot, tile_size, tile_pos, blocker);
-    }
-
-    /// Clear the active window without picking a replacement.
-    ///
-    /// Used when the active tile is removed for an interactive move so focus does not jump to
-    /// another floating window (e.g. a stage-manager cast thumbnail).
-    pub fn clear_active_window(&mut self) {
-        self.active_window_id = None;
     }
 
     pub fn activate_window_without_raising(&mut self, id: &W::Id) -> bool {
@@ -1108,6 +1118,11 @@ impl<W: LayoutElement> FloatingSpace<W> {
                 offset.y += prev_size.h - data.size.h;
             }
             data.set_logical_pos(data.logical_pos + offset);
+
+            // Commits keep arriving after the resize ends, so keep the remembered spot up-to-date.
+            if tile.stage_manager_saved_size().is_some() {
+                self.mark_user_position(id);
+            }
         }
 
         true
@@ -1160,41 +1175,29 @@ impl<W: LayoutElement> FloatingSpace<W> {
         true
     }
 
-    /// Whether the user has manually positioned this floating tile.
-    pub fn has_user_position(&self, id: &W::Id) -> bool {
-        let Some(idx) = self.idx_of(id) else {
-            return false;
-        };
-        self.tiles[idx].floating_pos.is_some()
-            || self.tiles[idx].interactive_move_offset != Point::from((0., 0.))
-    }
-
     pub fn mark_user_position(&mut self, id: &W::Id) {
         let Some(idx) = self.idx_of(id) else {
             return;
         };
+        // Thumbnails are positioned by the strip, not by the user.
+        if self.tiles[idx].is_stage_manager_cast() {
+            return;
+        }
         let pos = self.data[idx].logical_pos;
         let frac = self.logical_to_size_frac(pos);
         self.tiles[idx].floating_pos = Some(frac);
         self.tiles[idx].set_stage_manager_saved_pos(Some(frac));
     }
 
-    /// Save the current main-stage position and clear manual placement so cast layout can run.
+    /// Clear manual placement so cast layout can run.
     ///
-    /// When [save_pos] is false (e.g. demoted from parallel layout), position is not remembered.
-    pub fn park_stage_position_for_cast(&mut self, id: &W::Id, save_pos: bool) {
+    /// The size and position chosen by the user are kept for the next promotion, unless [keep] is
+    /// false (e.g. demoted from parallel layout).
+    pub fn park_stage_position_for_cast(&mut self, id: &W::Id, keep: bool) {
         let Some(idx) = self.idx_of(id) else {
             return;
         };
-        if save_pos {
-            let frac = self.logical_to_size_frac(self.data[idx].logical_pos);
-            self.tiles[idx].set_stage_manager_saved_pos(Some(frac));
-            let size = self.tiles[idx]
-                .window()
-                .expected_size()
-                .unwrap_or_else(|| self.tiles[idx].window().size());
-            self.tiles[idx].set_stage_manager_saved_size(Some(size));
-        } else {
+        if !keep {
             self.tiles[idx].set_stage_manager_saved_pos(None);
             self.tiles[idx].set_stage_manager_saved_size(None);
         }
@@ -1237,31 +1240,20 @@ impl<W: LayoutElement> FloatingSpace<W> {
         true
     }
 
-    pub fn clear_user_position(&mut self, id: &W::Id) {
-        let Some(idx) = self.idx_of(id) else {
-            return;
-        };
-        self.tiles[idx].floating_pos = None;
-    }
-
-    /// Position a strip thumbnail and draw it at [tile_size] via downscaling, without resizing the
-    /// client.
+    /// Place a strip thumbnail and draw it at that size via downscaling, without resizing the
+    /// client. `clip` is the part inside the strip, relative to the tile, if not all of it is.
     pub fn set_stage_manager_strip_geometry(
         &mut self,
         id: &W::Id,
-        tile_size: Size<i32, Logical>,
-        pos: Point<f64, Logical>,
-        _animate: bool,
-    ) -> bool {
+        rect: Rectangle<f64, Logical>,
+        clip: Option<Rectangle<f64, Logical>>,
+    ) {
         let Some(idx) = self.idx_of(id) else {
-            return false;
+            return;
         };
-        let thumb = tile_size.to_f64();
-        self.tiles[idx].set_stage_manager_thumb(Some(thumb));
-
-        self.data[idx].set_logical_pos(pos);
-        self.data[idx].size = thumb;
-        true
+        self.tiles[idx].set_stage_manager_thumb(Some(rect.size));
+        self.tiles[idx].set_stage_manager_thumb_clip(clip);
+        self.data[idx].set_thumb_geometry(rect);
     }
 
     pub fn clear_stage_manager_thumb(&mut self, id: &W::Id) {
@@ -1270,7 +1262,70 @@ impl<W: LayoutElement> FloatingSpace<W> {
         };
         self.tiles[idx].set_stage_manager_thumb(None);
         self.tiles[idx].set_stage_manager_strip_inert(false);
+        if self.data[idx].unclamped {
+            let pos = self.data[idx].logical_pos;
+            self.data[idx].set_logical_pos(pos);
+        }
         self.data[idx].update(&self.tiles[idx]);
+    }
+
+    /// Remember the size of a window before Stage Manager first resizes it.
+    pub fn remember_stage_natural_size(&mut self, id: &W::Id) {
+        if let Some(idx) = self.idx_of(id) {
+            let tile = &mut self.tiles[idx];
+            if tile.stage_manager_natural_size().is_none() {
+                let size = tile.window().size();
+                tile.set_stage_manager_natural_size(Some(size));
+            }
+        }
+    }
+
+    /// Return a window that turned out to be a dialog to the size it opened with.
+    pub fn restore_stage_natural_size(&mut self, id: &W::Id) {
+        let size = self
+            .idx_of(id)
+            .and_then(|idx| self.tiles[idx].stage_manager_natural_size());
+        if let Some(size) = size {
+            self.set_stage_window_size(id, size);
+        }
+    }
+
+    /// Convert a tile size to the size of the window inside its border.
+    pub fn window_size_for_tile_size(
+        &self,
+        id: &W::Id,
+        size: Size<f64, Logical>,
+    ) -> Size<f64, Logical> {
+        let Some(idx) = self.idx_of(id) else {
+            return size;
+        };
+        let tile = &self.tiles[idx];
+        Size::from((
+            f64::max(tile.window_width_for_tile_width(size.w), 1.),
+            f64::max(tile.window_height_for_tile_height(size.h), 1.),
+        ))
+    }
+
+    /// Show a window on the stage at this size. Returns the resulting tile size, which can differ
+    /// due to the border and the window's own size limits.
+    pub fn set_stage_window_size(
+        &mut self,
+        id: &W::Id,
+        size: Size<i32, Logical>,
+    ) -> Size<f64, Logical> {
+        self.clear_stage_manager_thumb(id);
+        // Don't repeat the request when nothing changes, this would interrupt a resize animation.
+        let up_to_date = self
+            .idx_of(id)
+            .is_some_and(|idx| self.tiles[idx].window().pending_sizing_mode().is_normal())
+            && self.stage_window_size(id) == Some(size);
+        if !up_to_date {
+            self.set_window_width(Some(id), SizeChange::SetFixed(size.w), false);
+            self.set_window_height(Some(id), SizeChange::SetFixed(size.h), false);
+        }
+        self.idx_of(id)
+            .map(|idx| self.tiles[idx].tile_expected_or_current_size())
+            .unwrap_or_else(|| size.to_f64())
     }
 
     /// Center a stage dialog over its parent without changing either window's size.
@@ -1331,74 +1386,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
     pub fn set_stage_manager_saved_size(&mut self, id: &W::Id, size: Size<i32, Logical>) {
         let idx = self.idx_of(id).unwrap();
         self.tiles[idx].set_stage_manager_saved_size(Some(size));
-    }
-
-    /// Remember the first main-stage layout applied to this window.
-    pub fn snapshot_stage_manager_initial_if_needed(
-        &mut self,
-        id: &W::Id,
-        size: Size<i32, Logical>,
-        pos: Point<f64, Logical>,
-    ) {
-        let Some(idx) = self.idx_of(id) else {
-            return;
-        };
-        if self.tiles[idx].stage_manager_initial_size().is_some() {
-            return;
-        }
-        let frac = self.logical_to_size_frac(pos);
-        self.tiles[idx].set_stage_manager_initial_size(Some(size));
-        self.tiles[idx].set_stage_manager_initial_pos(Some(frac));
-    }
-
-    pub fn restore_stage_manager_initial_layout(&mut self, id: &W::Id) -> bool {
-        let Some(idx) = self.idx_of(id) else {
-            return false;
-        };
-        let Some(size) = self.tiles[idx].stage_manager_initial_size() else {
-            return false;
-        };
-        let Some(frac) = self.tiles[idx].stage_manager_initial_pos() else {
-            return false;
-        };
-
-        self.clear_stage_manager_main_layout_state(id);
-        self.tiles[idx].set_stage_manager_saved_size(Some(size));
-        self.tiles[idx].set_stage_manager_saved_pos(Some(frac));
-        self.data[idx].update(&self.tiles[idx]);
-        true
-    }
-
-    /// Clear manual placement and restore remembered layout, or clear it for config defaults.
-    pub fn reset_stage_manager_main_layout(&mut self, id: &W::Id) {
-        let Some(idx) = self.idx_of(id) else {
-            return;
-        };
-        let initial_size = self.tiles[idx].stage_manager_initial_size();
-        let initial_pos = self.tiles[idx].stage_manager_initial_pos();
-
-        self.clear_stage_manager_main_layout_state(id);
-
-        if let (Some(size), Some(frac)) = (initial_size, initial_pos) {
-            self.tiles[idx].set_stage_manager_saved_size(Some(size));
-            self.tiles[idx].set_stage_manager_saved_pos(Some(frac));
-        } else {
-            self.tiles[idx].set_stage_manager_saved_size(None);
-            self.tiles[idx].set_stage_manager_saved_pos(None);
-        }
-
-        self.data[idx].update(&self.tiles[idx]);
-    }
-
-    fn clear_stage_manager_main_layout_state(&mut self, id: &W::Id) {
-        let Some(idx) = self.idx_of(id) else {
-            return;
-        };
-        self.tiles[idx].floating_pos = None;
-        self.tiles[idx].interactive_move_offset = Point::from((0., 0.));
-        self.tiles[idx].stop_move_animations();
-        self.interactive_resize_end(Some(id));
-        self.clear_stage_manager_thumb(id);
     }
 
     pub fn raise_to_top(&mut self, id: &W::Id) {

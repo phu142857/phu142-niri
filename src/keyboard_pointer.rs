@@ -244,7 +244,28 @@ impl State {
         result
     }
 
+    /// Do what a mouse press does before the event reaches the client: focus what's under it.
+    fn keyboard_pointer_focus_under(&mut self) {
+        self.update_pointer_contents();
+
+        let contents = self.niri.pointer_contents.clone();
+        if let Some((window, _)) = &contents.window {
+            if !self.niri.layout.is_overview_open() {
+                self.activate_clicked_window(window);
+            }
+        } else if let Some(output) = &contents.output {
+            self.niri.layout.focus_output(output);
+        }
+        self.niri.focus_layer_surface_if_on_demand(contents.layer);
+
+        // The layout may have changed.
+        self.update_pointer_contents();
+    }
+
     fn keyboard_pointer_button(&mut self, button: u32, state: ButtonState) {
+        if state == ButtonState::Pressed {
+            self.keyboard_pointer_focus_under();
+        }
         let pointer = self.niri.seat.get_pointer().unwrap();
         let serial = SERIAL_COUNTER.next_serial();
         let time = InputTime::now();
@@ -262,6 +283,7 @@ impl State {
     }
 
     fn keyboard_pointer_click(&mut self, button: u32) {
+        self.keyboard_pointer_focus_under();
         let pointer = self.niri.seat.get_pointer().unwrap();
         let serial = SERIAL_COUNTER.next_serial();
         let time = InputTime::now();
@@ -291,6 +313,12 @@ impl State {
             .niri
             .event_loop
             .insert_source(timer, move |_, _, state| {
+                if state.niri.is_locked() {
+                    // Key releases go to the lock screen, so held keys would never stop.
+                    state.niri.keyboard_pointer_timer = None;
+                    state.deactivate_keyboard_pointer();
+                    return smithay::reexports::calloop::timer::TimeoutAction::Drop;
+                }
                 state.keyboard_pointer_tick();
                 smithay::reexports::calloop::timer::TimeoutAction::ToDuration(duration)
             })
@@ -352,7 +380,7 @@ impl State {
             let stage_scroll = self
                 .niri
                 .output_under(pos)
-                .map(|(output, pos_within_output)| (output.clone(), pos_within_output));
+                .map(|(output, pos)| (output.clone(), self.niri.viewport_content_pos(output, pos)));
             if let Some((output, pos_within_output)) = stage_scroll {
                 if self
                     .niri

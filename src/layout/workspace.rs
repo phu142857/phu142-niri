@@ -413,10 +413,10 @@ impl<W: LayoutElement> Workspace<W> {
             &mut state,
             self.stage_manager_suppress_auto_use_as_main,
         );
-        if changed {
-            super::stage_manager::apply(self, &config, &mut state);
-        }
         self.stage_manager = Some(state);
+        if changed {
+            self.apply_stage_manager_layout();
+        }
     }
 
     pub(super) fn set_stage_manager_suppress_auto_use_as_main(&mut self, suppress: bool) {
@@ -585,7 +585,7 @@ impl<W: LayoutElement> Workspace<W> {
     /// Window to focus when the pointer enters this workspace's monitor without clicking.
     pub fn focus_follows_mouse_monitor_target(&self) -> Option<W::Id> {
         if let Some(state) = &self.stage_manager {
-            if state.parallel_stage_active(self) {
+            if state.parallel_stage_active() {
                 return self.active_window().map(|w| w.id().clone());
             }
             if let Some(active) = self.active_window() {
@@ -609,7 +609,7 @@ impl<W: LayoutElement> Workspace<W> {
     pub fn stage_manager_parallel_active(&self) -> bool {
         self.stage_manager
             .as_ref()
-            .is_some_and(|state| state.parallel_stage_active(self))
+            .is_some_and(|state| state.parallel_stage_active())
     }
 
     pub fn active_window_mut(&mut self) -> Option<&mut W> {
@@ -775,8 +775,17 @@ impl<W: LayoutElement> Workspace<W> {
                 .as_ref()
                 .is_some_and(|state| state.is_window_child_of_active(self, tile.window()));
 
-        // New windows join the cast strip; keep the current stage window focused.
-        // Dialogs parented to a stage window are an exception: focus them on the stage.
+        // A window that would normally be focused takes over the stage. Others go to the strip.
+        let is_fullscreen = self.is_active_pending_fullscreen();
+        let take_stage = match &target {
+            WorkspaceAddWindowTarget::Auto => activate.map_smart(|| !is_fullscreen),
+            WorkspaceAddWindowTarget::NewColumnAt(_) => activate.map_smart(|| false),
+            WorkspaceAddWindowTarget::NextTo(next_to) => activate.map_smart(|| {
+                !is_fullscreen && self.active_window().is_some_and(|win| win.id() == *next_to)
+            }),
+        };
+
+        // The tile must not grab the focus before Stage Manager decides where it goes.
         let activate = if is_stage_dialog {
             ActivateWindow::Yes
         } else if stage_manager_active
@@ -888,26 +897,18 @@ impl<W: LayoutElement> Workspace<W> {
                 .unwrap_or(6);
             let on_stage = if self.stage_manager.is_some() {
                 let mut state = self.stage_manager.take().unwrap();
-                state.on_window_added(self, window_id.clone(), max_cast);
+                state.on_window_added(self, window_id.clone(), take_stage, max_cast);
                 let on_stage = state.is_stage_window(&window_id);
                 self.stage_manager = Some(state);
                 on_stage
             } else {
                 false
             };
-            if on_stage {
-                self.floating_is_active = FloatingActive::Yes;
-                self.activate_window(&window_id);
-            } else if let Some(stage_id) = self
-                .stage_manager
-                .as_ref()
-                .and_then(|state| state.active_group.as_ref())
-                .and_then(|group| group.windows.first())
-                .cloned()
-            {
-                self.activate_window_without_raising(&stage_id);
-            }
+            // This moves the tile to the floating layout, so it has to come before activation.
             self.apply_stage_manager_layout();
+            if on_stage {
+                self.activate_window(&window_id);
+            }
         }
     }
 
@@ -978,6 +979,7 @@ impl<W: LayoutElement> Workspace<W> {
         transaction: Transaction,
         for_interactive_move: bool,
     ) -> RemovedTile<W> {
+        let was_active = self.active_window().is_some_and(|win| win.id() == id);
         let mut from_floating = false;
         let removed = if self.floating.has_window(id) {
             from_floating = true;
@@ -1014,6 +1016,10 @@ impl<W: LayoutElement> Workspace<W> {
                 .is_some_and(|state| state.is_interactive_move_of(id));
             if !skip_layout {
                 self.apply_stage_manager_layout();
+                // Otherwise the focus lands on whichever window happens to be topmost.
+                if was_active {
+                    self.stage_manager_focus_main();
+                }
             }
         }
 
@@ -1477,6 +1483,7 @@ impl<W: LayoutElement> Workspace<W> {
     pub fn toggle_width(&mut self, forwards: bool) {
         if self.floating_is_active.get() {
             self.floating.toggle_window_width(None, forwards);
+            self.stage_manager_after_resize(None);
         } else {
             self.scrolling.toggle_width(forwards);
         }
@@ -1494,6 +1501,7 @@ impl<W: LayoutElement> Workspace<W> {
     pub fn set_column_width(&mut self, change: SizeChange) {
         if self.floating_is_active.get() {
             self.floating.set_window_width(None, change, true);
+            self.stage_manager_after_resize(None);
         } else {
             self.scrolling.set_window_width(None, change);
         }
@@ -1504,6 +1512,7 @@ impl<W: LayoutElement> Workspace<W> {
             self.floating.has_window(id)
         }) {
             self.floating.set_window_width(window, change, true);
+            self.stage_manager_after_resize(window);
         } else {
             self.scrolling.set_window_width(window, change);
         }
@@ -1514,6 +1523,7 @@ impl<W: LayoutElement> Workspace<W> {
             self.floating.has_window(id)
         }) {
             self.floating.set_window_height(window, change, true);
+            self.stage_manager_after_resize(window);
         } else {
             self.scrolling.set_window_height(window, change);
         }
@@ -1533,6 +1543,7 @@ impl<W: LayoutElement> Workspace<W> {
             self.floating.has_window(id)
         }) {
             self.floating.toggle_window_width(window, forwards);
+            self.stage_manager_after_resize(window);
         } else {
             self.scrolling.toggle_window_width(window, forwards);
         }
@@ -1543,6 +1554,7 @@ impl<W: LayoutElement> Workspace<W> {
             self.floating.has_window(id)
         }) {
             self.floating.toggle_window_height(window, forwards);
+            self.stage_manager_after_resize(window);
         } else {
             self.scrolling.toggle_window_height(window, forwards);
         }
@@ -2191,19 +2203,47 @@ impl<W: LayoutElement> Workspace<W> {
         self.windows().any(|win| win.is_urgent())
     }
 
-    pub(super) fn stage_manager_save_active_sizes(&mut self) {
-        let ids = self
+    /// Remember the size that the user gave to the main window, and its position if asked.
+    fn stage_manager_remember_size(&mut self, window: Option<&W::Id>, position: bool) {
+        let Some(state) = &self.stage_manager else {
+            return;
+        };
+        let Some(id) = window.or(self.floating.active_window_id()).cloned() else {
+            return;
+        };
+        // Parallel windows always split the stage evenly, and dialogs aren't resized.
+        if state.primary_windows() != [id.clone()] {
+            return;
+        }
+        if let Some(size) = self.floating.stage_window_size(&id) {
+            self.floating.set_stage_manager_saved_size(&id, size);
+            if position {
+                self.floating.mark_user_position(&id);
+            }
+        }
+    }
+
+    /// Follow up on a resize action: remember the size and keep the window inside the stage.
+    fn stage_manager_after_resize(&mut self, window: Option<&W::Id>) {
+        if self.stage_manager.is_some() {
+            self.stage_manager_remember_size(window, false);
+            self.apply_stage_manager_layout();
+        }
+    }
+
+    /// Focus the main window, or its dialog.
+    fn stage_manager_focus_main(&mut self) {
+        let Some(main) = self
             .stage_manager
             .as_ref()
-            .map(|state| state.active_windows())
-            .unwrap_or_default();
-        for id in ids {
-            if self.floating.stage_manager_saved_size(&id).is_none() {
-                continue;
-            }
-            if let Some(size) = self.floating.stage_window_size(&id) {
-                self.floating.set_stage_manager_saved_size(&id, size);
-            }
+            .and_then(|state| state.primary_windows().first().cloned())
+        else {
+            return;
+        };
+        let target = self.stage_manager_resolve_activation_target(&main);
+        if self.floating.activate_window(&target) {
+            self.floating_is_active = FloatingActive::Yes;
+            self.stage_manager_fix_z_order_for(&target);
         }
     }
 
@@ -2229,6 +2269,13 @@ impl<W: LayoutElement> Workspace<W> {
             return false;
         }
 
+        // After demoting a window, focus the one that took its place.
+        let demoted = self
+            .stage_manager
+            .as_ref()
+            .filter(|state| state.is_cast_window(window))
+            .and_then(|state| state.primary_windows().first().cloned());
+        let window = demoted.as_ref().unwrap_or(window);
         let target = self.stage_manager_resolve_activation_target(window);
 
         if self.floating.activate_window(&target) {
@@ -2252,7 +2299,6 @@ impl<W: LayoutElement> Workspace<W> {
             }
         }
         self.apply_stage_manager_layout();
-        self.floating_is_active = FloatingActive::Yes;
         true
     }
 
@@ -2272,7 +2318,6 @@ impl<W: LayoutElement> Workspace<W> {
         };
 
         if changed {
-            self.stage_manager_save_active_sizes();
             self.apply_stage_manager_layout();
             if is_overlay {
                 self.activate_window(child);
@@ -2287,7 +2332,6 @@ impl<W: LayoutElement> Workspace<W> {
             return false;
         }
 
-        self.stage_manager_save_active_sizes();
         let max_cast = self.stage_manager_max_cast();
         let changed = if self.stage_manager.is_some() {
             let mut state = self.stage_manager.take().unwrap();
@@ -2305,7 +2349,6 @@ impl<W: LayoutElement> Workspace<W> {
             return false;
         }
 
-        self.stage_manager_save_active_sizes();
         let max_cast = self.stage_manager_max_cast();
         let changed = if self.stage_manager.is_some() {
             let mut state = self.stage_manager.take().unwrap();
@@ -2337,7 +2380,6 @@ impl<W: LayoutElement> Workspace<W> {
         self.stage_manager = Some(state);
 
         if changed {
-            self.floating_is_active = FloatingActive::Yes;
             self.apply_stage_manager_layout();
         }
 
@@ -2346,7 +2388,6 @@ impl<W: LayoutElement> Workspace<W> {
 
     pub fn stage_manager_promote_cast(&mut self, window: &W::Id) -> bool {
         let stage_switch = if self.options.layout.stage_manager.is_some() {
-            self.stage_manager_save_active_sizes();
             let max_cast = self
                 .options
                 .layout
@@ -2389,7 +2430,6 @@ impl<W: LayoutElement> Workspace<W> {
                 }
             }
             self.apply_stage_manager_layout();
-            self.floating_is_active = FloatingActive::Yes;
         }
 
         activated
@@ -2397,7 +2437,6 @@ impl<W: LayoutElement> Workspace<W> {
 
     pub fn activate_window(&mut self, window: &W::Id) -> bool {
         let (target, stage_switch) = if self.options.layout.stage_manager.is_some() {
-            self.stage_manager_save_active_sizes();
             let max_cast = self
                 .options
                 .layout
@@ -2454,7 +2493,6 @@ impl<W: LayoutElement> Workspace<W> {
 
             if stage_switch || hid_stack {
                 self.apply_stage_manager_layout();
-                self.floating_is_active = FloatingActive::Yes;
             } else if self
                 .stage_manager
                 .as_ref()
@@ -2604,7 +2642,11 @@ impl<W: LayoutElement> Workspace<W> {
         delta: Point<f64, Logical>,
     ) -> bool {
         if self.floating.has_window(window) {
-            self.floating.interactive_resize_update(window, delta)
+            let rv = self.floating.interactive_resize_update(window, delta);
+            if rv {
+                self.stage_manager_remember_size(Some(window), true);
+            }
+            rv
         } else {
             self.scrolling.interactive_resize_update(window, delta)
         }
@@ -2614,17 +2656,6 @@ impl<W: LayoutElement> Workspace<W> {
         if let Some(window) = window {
             if self.floating.has_window(window) {
                 self.floating.interactive_resize_end(Some(window));
-                if self.options.layout.stage_manager.is_some() {
-                    if self
-                        .stage_manager
-                        .as_ref()
-                        .is_some_and(|state| state.is_stage_window(window))
-                    {
-                        if let Some(size) = self.floating.stage_window_size(window) {
-                            self.floating.set_stage_manager_saved_size(window, size);
-                        }
-                    }
-                }
             } else {
                 self.scrolling.interactive_resize_end(Some(window));
             }
@@ -2652,7 +2683,7 @@ impl<W: LayoutElement> Workspace<W> {
         let changed =
             super::stage_manager::cross_monitor_move_finish(self, &config, &mut state, window);
         self.stage_manager = Some(state);
-        self.floating_is_active = FloatingActive::Yes;
+        self.stage_manager_sync_active(Some(window));
         self.activate_window(window);
         changed
     }
@@ -2672,9 +2703,15 @@ impl<W: LayoutElement> Workspace<W> {
             super::stage_manager::strip_drag_end(self, &config, &mut state, window, pointer);
         self.stage_manager = Some(state);
         if changed {
-            self.floating_is_active = FloatingActive::Yes;
-            self.activate_window(window);
+            if self.is_stage_manager_strip_window(window) {
+                // Activating the window would promote it right back.
+                self.stage_manager_focus_main();
+            } else {
+                self.activate_window(window);
+            }
         }
+        let active = self.active_window().map(|win| win.id().clone());
+        self.stage_manager_sync_active(active.as_ref());
         changed
     }
 
@@ -2755,9 +2792,23 @@ impl<W: LayoutElement> Workspace<W> {
             ));
         }
 
+        let active = self.active_window().map(|win| win.id().clone());
         let mut state = self.stage_manager.take().unwrap();
         super::stage_manager::apply(self, &config, &mut state);
         self.stage_manager = Some(state);
+        self.stage_manager_sync_active(active.as_ref());
+    }
+
+    /// Update which layout is active after tiles moved from scrolling to floating, keeping
+    /// `active` focused.
+    fn stage_manager_sync_active(&mut self, active: Option<&W::Id>) {
+        if active.is_some_and(|id| self.floating.activate_window_without_raising(id)) {
+            self.floating_is_active = FloatingActive::Yes;
+        } else if self.floating.is_empty() {
+            self.floating_is_active = FloatingActive::No;
+        } else if self.scrolling.is_empty() {
+            self.floating_is_active = FloatingActive::Yes;
+        }
     }
 
     pub fn refresh_stage_manager_layout(&mut self) {

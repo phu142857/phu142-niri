@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use niri_config::{StackPosition, StageManagerConfig};
-use niri_ipc::SizeChange;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use super::workspace::Workspace;
@@ -17,12 +16,6 @@ use crate::utils::id::IdCounter;
 use crate::utils::transaction::Transaction;
 
 static GROUP_ID_COUNTER: IdCounter = IdCounter::new();
-
-/// Padding between layout areas and the screen edges.
-const STAGE_EDGE_PADDING: f64 = 2.;
-
-/// Inset of cast thumbnails within the stack area.
-const STACK_INSET: f64 = STAGE_EDGE_PADDING;
 
 /// Hit-test padding around cast thumbnails.
 const CAST_HIT_PADDING: f64 = 8.;
@@ -95,6 +88,8 @@ pub struct StageManagerState<W: LayoutElement> {
     pub hidden_groups: Vec<StageGroup<W>>,
     /// Vertical scroll offset when cast groups overflow the strip height.
     pub cast_scroll_offset: f64,
+    /// Focused window at the time of the last manual scroll. The strip doesn't scroll back to it.
+    scrolled_away_from: Option<W::Id>,
     /// Hovered cast group index.
     pub hovered_cast: Option<usize>,
     /// Cast group index (keyboard focus) tracked for auto-use-as-main.
@@ -125,6 +120,7 @@ impl<W: LayoutElement> StageManagerState<W> {
             cast_groups: Vec::new(),
             hidden_groups: Vec::new(),
             cast_scroll_offset: 0.,
+            scrolled_away_from: None,
             hovered_cast: None,
             interaction_target: None,
             interaction_since: None,
@@ -379,6 +375,15 @@ impl<W: LayoutElement> StageManagerState<W> {
         max_cast: usize,
     ) -> bool {
         if let Some(parent_id) = self.stage_parent_of(workspace, &id) {
+            // The child took over the stage before it was known to be a dialog. Bring back the
+            // parent and show the child above it.
+            let took_over = self.primary_windows() == [id.clone()];
+            if took_over && self.is_cast_window(&parent_id) {
+                self.set_stage_single(workspace, parent_id.clone(), max_cast);
+                workspace.floating.clear_stage_manager_default_layout(&id);
+                workspace.floating.restore_stage_natural_size(&id);
+            }
+
             if self.is_stage_window(&parent_id) {
                 self.open_stage_dialog(workspace, id, parent_id, max_cast);
                 return true;
@@ -430,7 +435,15 @@ impl<W: LayoutElement> StageManagerState<W> {
         raise_stage_group_z_order(workspace, self, active);
     }
 
-    pub fn on_window_added(&mut self, workspace: &mut Workspace<W>, id: W::Id, max_cast: usize) {
+    /// Handle a new window. It becomes main if `take_stage` is set or the stage is empty, and goes
+    /// to the cast strip otherwise.
+    pub fn on_window_added(
+        &mut self,
+        workspace: &mut Workspace<W>,
+        id: W::Id,
+        take_stage: bool,
+        max_cast: usize,
+    ) {
         if self.active_group.is_none()
             && self.cast_groups.is_empty()
             && self.hidden_groups.is_empty()
@@ -444,16 +457,22 @@ impl<W: LayoutElement> StageManagerState<W> {
                 active.bring_to_front(&id);
             }
             // A stage window reaches this branch when an interactive move removes and reinserts
-            // its tile. Persist the drop location and live size before layout is applied again.
-            workspace.floating.mark_user_position(&id);
-            if let Some(size) = workspace.floating.stage_window_size(&id) {
-                workspace.floating.set_stage_manager_saved_size(&id, size);
+            // its tile. Remember the drop location before layout is applied again.
+            if !self.parallel_stage_active() {
+                workspace.floating.mark_user_position(&id);
             }
             return;
         }
 
         if let Some(parent_id) = self.stage_parent_on_stage(workspace, &id) {
             self.open_stage_dialog(workspace, id, parent_id, max_cast);
+            return;
+        }
+
+        if !take_stage {
+            let key = workspace.window_stack_group_key(&id);
+            self.insert_into_cast(workspace, id, key);
+            self.enforce_cast_limit(max_cast);
             return;
         }
 
@@ -492,11 +511,7 @@ impl<W: LayoutElement> StageManagerState<W> {
         Self::remove_from_group_list(&mut self.hidden_groups, id);
 
         if self.active_group.is_none() {
-            if !self.cast_groups.is_empty() {
-                self.active_group = Some(self.cast_groups.remove(0));
-            } else if !self.hidden_groups.is_empty() {
-                self.active_group = Some(self.hidden_groups.remove(0));
-            }
+            self.active_group = self.take_next_from_strip().map(StageGroup::new);
         }
 
         self.enforce_cast_limit(max_cast);
@@ -506,6 +521,28 @@ impl<W: LayoutElement> StageManagerState<W> {
                 self.hovered_cast = None;
             }
         }
+    }
+
+    /// Take the most recently used window out of the strip.
+    fn take_next_from_strip(&mut self) -> Option<W::Id> {
+        let id = self
+            .cast_groups
+            .iter()
+            .chain(self.hidden_groups.iter())
+            .find_map(|group| group.windows.first().cloned())?;
+        Self::remove_from_group_list(&mut self.cast_groups, &id);
+        Self::remove_from_group_list(&mut self.hidden_groups, &id);
+        Some(id)
+    }
+
+    /// Stage windows excluding dialogs.
+    pub fn primary_windows(&self) -> Vec<W::Id> {
+        self.active_group
+            .iter()
+            .flat_map(|group| &group.windows)
+            .filter(|id| !self.is_stage_dialog(id))
+            .cloned()
+            .collect()
     }
 
     /// Focus a cast window without promoting it to the stage (used for newly opened windows).
@@ -582,6 +619,11 @@ impl<W: LayoutElement> StageManagerState<W> {
         id: &W::Id,
         max_cast: usize,
     ) -> bool {
+        // A window can't leave the stage from under its dialog.
+        if self.is_stage_window(id) && self.has_stage_modal_overlay(workspace) {
+            return false;
+        }
+
         let target_id = self.cast_group_front_for(id).unwrap_or_else(|| id.clone());
 
         if self.is_cast_window(&target_id) {
@@ -641,8 +683,12 @@ impl<W: LayoutElement> StageManagerState<W> {
 
         let mut demoted = Vec::new();
         if let Some(active) = &mut self.active_group {
-            while active.windows.len() >= MAX_PARALLEL_STAGE {
-                demoted.push(active.windows.pop().unwrap());
+            let dialogs = &self.stage_dialog_parents;
+            let is_primary = |win: &W::Id| !dialogs.iter().any(|(dialog, _)| dialog == win);
+            while active.windows.iter().filter(|win| is_primary(win)).count() >= MAX_PARALLEL_STAGE
+            {
+                let last = active.windows.iter().rposition(is_primary).unwrap();
+                demoted.push(active.windows.remove(last));
             }
             if !active.contains(&id) {
                 active.windows.insert(0, id);
@@ -657,13 +703,9 @@ impl<W: LayoutElement> StageManagerState<W> {
             self.insert_into_cast(workspace, win, key);
         }
 
-        if self
-            .active_group
-            .as_ref()
-            .is_some_and(|g| g.windows.len() == MAX_PARALLEL_STAGE)
-        {
-            for win in &self.active_group.as_ref().unwrap().windows {
-                workspace.floating.clear_stage_manager_default_layout(win);
+        if self.parallel_stage_active() {
+            for win in self.primary_windows() {
+                workspace.floating.clear_stage_manager_default_layout(&win);
             }
             self.clear_auto_use_as_main_timer();
             self.clear_pointer_hover();
@@ -673,72 +715,33 @@ impl<W: LayoutElement> StageManagerState<W> {
         true
     }
 
-    /// Move a window onto the cast strip (e.g. after a cross-monitor interactive move).
-    pub fn force_window_to_cast(
-        &mut self,
-        workspace: &mut Workspace<W>,
-        id: W::Id,
-        max_cast: usize,
-    ) -> bool {
-        self.stage_dialog_parents
-            .retain(|(dialog, _)| dialog != &id);
-        self.new_cast_windows.retain(|w| w != &id);
-
-        if self.is_stage_window(&id) {
-            let save_pos = self
-                .active_group
-                .as_ref()
-                .is_some_and(|g| g.windows.len() == 1 && g.windows.contains(&id));
-            workspace
-                .floating
-                .park_stage_position_for_cast(&id, save_pos);
-            if let Some(active) = &mut self.active_group {
-                active.remove(&id);
-                if active.windows.is_empty() {
-                    self.active_group = None;
-                }
-            }
-        }
-
-        Self::remove_from_group_list(&mut self.cast_groups, &id);
-        Self::remove_from_group_list(&mut self.hidden_groups, &id);
-
-        let key = workspace.window_stack_group_key(&id);
-        self.insert_into_cast(workspace, id, key);
-        self.enforce_cast_limit(max_cast);
-        true
-    }
-
-    /// Drag a stage window to the cast strip.
+    /// Move a stage window to the cast strip.
+    ///
+    /// The stage can't be left empty, so if this is the only main window, the most recently used
+    /// one from the strip takes its place.
     pub fn on_window_dragged_to_cast(
         &mut self,
         workspace: &mut Workspace<W>,
         id: W::Id,
         max_cast: usize,
     ) -> bool {
-        if !self.is_stage_window(&id) {
+        if !self.is_stage_window(&id) || self.has_stage_modal_overlay(workspace) {
             return false;
         }
 
-        let was_parallel = self
-            .active_group
-            .as_ref()
-            .is_some_and(|g| g.windows.len() > 1);
+        if !self.parallel_stage_active() {
+            let Some(next) = self.take_next_from_strip() else {
+                return false;
+            };
+            self.set_stage_single(workspace, next, max_cast);
+            return true;
+        }
 
-        workspace
-            .floating
-            .park_stage_position_for_cast(&id, !was_parallel);
-
+        workspace.floating.park_stage_position_for_cast(&id, false);
         if let Some(active) = &mut self.active_group {
             active.remove(&id);
-            if active.windows.is_empty() {
-                self.active_group = None;
-            }
         }
-
-        if was_parallel {
-            reset_managed_layout_defaults(workspace, self);
-        }
+        reset_managed_layout_defaults(workspace, self);
 
         let key = workspace.window_stack_group_key(&id);
         self.insert_into_cast(workspace, id, key);
@@ -762,16 +765,8 @@ impl<W: LayoutElement> StageManagerState<W> {
     }
 
     /// Two or more primary (non-dialog) windows share the main stage.
-    pub fn parallel_stage_active(&self, workspace: &Workspace<W>) -> bool {
-        let Some(group) = &self.active_group else {
-            return false;
-        };
-        group
-            .windows
-            .iter()
-            .filter(|id| !is_stage_child_overlay(workspace, self, id))
-            .count()
-            >= MAX_PARALLEL_STAGE
+    pub fn parallel_stage_active(&self) -> bool {
+        self.primary_windows().len() >= MAX_PARALLEL_STAGE
     }
 
     fn group_at_layout_index(&self, idx: usize) -> Option<&StageGroup<W>> {
@@ -782,8 +777,9 @@ impl<W: LayoutElement> StageManagerState<W> {
         }
     }
 
+    /// Number of thumbnails in the strip. Hidden groups don't have one.
     fn total_strip_groups(&self) -> usize {
-        self.cast_groups.len() + self.hidden_groups.len()
+        self.cast_groups.len()
     }
 
     pub fn active_windows(&self) -> Vec<W::Id> {
@@ -819,10 +815,7 @@ impl<W: LayoutElement> StageManagerState<W> {
             return;
         }
 
-        let was_parallel = self
-            .active_group
-            .as_ref()
-            .is_some_and(|g| g.windows.len() > 1);
+        let was_parallel = self.parallel_stage_active();
 
         Self::remove_from_group_list(&mut self.cast_groups, &id);
         Self::remove_from_group_list(&mut self.hidden_groups, &id);
@@ -846,6 +839,16 @@ impl<W: LayoutElement> StageManagerState<W> {
             Self::remove_from_group_list(&mut self.hidden_groups, &id);
             self.cast_groups.insert(0, StageGroup::new(id));
             return;
+        }
+
+        // The app's group may have been pushed out of the strip.
+        if let Some(idx) = self.hidden_groups.iter().position(|g| {
+            g.windows
+                .first()
+                .is_some_and(|id| workspace.window_stack_group_key(id) == key)
+        }) {
+            let group = self.hidden_groups.remove(idx);
+            self.cast_groups.push(group);
         }
 
         if let Some(idx) = self.find_cast_group_by_key(workspace, &key) {
@@ -879,6 +882,10 @@ impl<W: LayoutElement> StageManagerState<W> {
             if let Some(group) = self.cast_groups.pop() {
                 self.hidden_groups.insert(0, group);
             }
+        }
+        // Bring groups back once there is room for them.
+        while self.cast_groups.len() < max_cast && !self.hidden_groups.is_empty() {
+            self.cast_groups.push(self.hidden_groups.remove(0));
         }
     }
 
@@ -930,11 +937,7 @@ impl<W: LayoutElement> StageManagerState<W> {
         Self::prune_group_list(&mut self.hidden_groups, &on_workspace);
 
         if self.active_group.is_none() {
-            if !self.cast_groups.is_empty() {
-                self.active_group = Some(self.cast_groups.remove(0));
-            } else if !self.hidden_groups.is_empty() {
-                self.active_group = Some(self.hidden_groups.remove(0));
-            }
+            self.active_group = self.take_next_from_strip().map(StageGroup::new);
         }
 
         self.enforce_cast_limit(max_cast);
@@ -989,41 +992,22 @@ pub fn apply<W: LayoutElement>(
     state: &mut StageManagerState<W>,
 ) {
     reorganize(workspace, state);
+    for id in state.primary_windows() {
+        workspace.floating.remember_stage_natural_size(&id);
+    }
     apply_geometry(workspace, config, state);
 }
 
-/// Reset main-stage windows to their first layout, or to config defaults.
+/// Forget manual sizes and positions of the main-stage windows, returning to config defaults.
 pub fn reset_main_layout<W: LayoutElement>(
     workspace: &mut Workspace<W>,
     state: &StageManagerState<W>,
 ) -> bool {
-    let Some(group) = &state.active_group else {
-        return false;
-    };
-
-    let primary: Vec<_> = group
-        .windows
-        .iter()
-        .filter(|id| !is_stage_child_overlay(workspace, state, id))
-        .cloned()
-        .collect();
-
-    if primary.is_empty() {
-        return false;
+    let ids = state.primary_windows();
+    for id in &ids {
+        workspace.floating.clear_stage_manager_default_layout(id);
     }
-
-    if state.parallel_stage_active(workspace) {
-        for id in &group.windows {
-            workspace.floating.reset_stage_manager_main_layout(id);
-        }
-        return true;
-    }
-
-    for id in &group.windows {
-        workspace.floating.reset_stage_manager_main_layout(id);
-    }
-
-    true
+    !ids.is_empty()
 }
 
 /// Stack and stage regions derived from config.
@@ -1033,152 +1017,149 @@ struct StageAreas {
     stage_area: Rectangle<f64, Logical>,
 }
 
-fn inset_area(
-    area: Rectangle<f64, Logical>,
-    left: f64,
-    right: f64,
-    top: f64,
-    bottom: f64,
-) -> Rectangle<f64, Logical> {
-    let left = left.max(0.).min((area.size.w - 1.).max(0.));
-    let right = right.max(0.).min((area.size.w - left - 1.).max(0.));
-    let top = top.max(0.).min((area.size.h - 1.).max(0.));
-    let bottom = bottom.max(0.).min((area.size.h - top - 1.).max(0.));
-
-    Rectangle::new(
-        Point::from((area.loc.x + left, area.loc.y + top)),
-        Size::from((area.size.w - left - right, area.size.h - top - bottom)),
-    )
+/// Position and length of a region along one axis.
+///
+/// Margins are the real distance to the edges. When `max_len` is smaller than the space left by the
+/// margins, the region is centered in that space.
+fn place_on_axis(origin: f64, extent: f64, before: f64, after: f64, max_len: f64) -> (f64, f64) {
+    let before = before.max(0.).min((extent - 1.).max(0.));
+    let after = after.max(0.).min((extent - before - 1.).max(0.));
+    let available = (extent - before - after).max(1.);
+    let len = max_len.round().clamp(1., available.max(1.));
+    (origin + before + (available - len) / 2., len)
 }
 
+/// Regions for the stack and the stage. Each region only uses its own margins; the edge they share
+/// is controlled exclusively by `stack-main-gap`.
 fn compute_areas(
     view_rect: Rectangle<f64, Logical>,
     working_area: Rectangle<f64, Logical>,
     config: &StageManagerConfig,
 ) -> StageAreas {
-    // Margins describe only the outer edge touched by each region. The shared edge is controlled
-    // exclusively by stack-main-gap, so a 4 px outer margin plus a 2 px gap stays a 2 px gap.
-    let (left, right, top, bottom) = match config.stack_position {
-        StackPosition::Left => (
-            config.stack_margin_left,
-            config.main_margin_right,
-            config.stack_margin_top.max(config.main_margin_top),
-            config.stack_margin_bottom.max(config.main_margin_bottom),
-        ),
-        StackPosition::Right => (
-            config.main_margin_left,
-            config.stack_margin_right,
-            config.stack_margin_top.max(config.main_margin_top),
-            config.stack_margin_bottom.max(config.main_margin_bottom),
-        ),
-        StackPosition::Top => (
-            config.stack_margin_left.max(config.main_margin_left),
-            config.stack_margin_right.max(config.main_margin_right),
-            config.stack_margin_top,
-            config.main_margin_bottom,
-        ),
-        StackPosition::Bottom => (
-            config.stack_margin_left.max(config.main_margin_left),
-            config.stack_margin_right.max(config.main_margin_right),
-            config.main_margin_top,
-            config.stack_margin_bottom,
-        ),
-    };
-    let outer = inset_area(working_area, left, right, top, bottom);
+    let vertical = config.stack_position.is_vertical();
+    let stack_first = matches!(
+        config.stack_position,
+        StackPosition::Left | StackPosition::Top
+    );
 
-    match config.stack_position {
-        StackPosition::Left => {
-            let frame_h = config
-                .target_stage_height(view_rect.size.h)
-                .min(outer.size.h)
-                .max(1.);
-            let frame_y = outer.loc.y + (outer.size.h - frame_h) / 2.;
-            let gap = config.stack_main_gap.min((outer.size.w - 2.).max(0.));
-            let usable = (outer.size.w - gap).max(2.);
-            let stage_w = (usable * config.proportion_horizontal).clamp(1., usable - 1.);
-            let stack_w = usable - stage_w;
-            StageAreas {
-                stack_area: Rectangle::new(
-                    Point::from((outer.loc.x, frame_y)),
-                    Size::from((stack_w, frame_h)),
-                ),
-                stage_area: Rectangle::new(
-                    Point::from((outer.loc.x + stack_w + gap, frame_y)),
-                    Size::from((stage_w, frame_h)),
-                ),
-            }
+    // Along: the axis on which the stack and the stage sit side by side. Across: the other one.
+    let (along_loc, along_len, across_loc, across_len) = if vertical {
+        (
+            working_area.loc.x,
+            working_area.size.w,
+            working_area.loc.y,
+            working_area.size.h,
+        )
+    } else {
+        (
+            working_area.loc.y,
+            working_area.size.h,
+            working_area.loc.x,
+            working_area.size.w,
+        )
+    };
+    let (before, after) = match config.stack_position {
+        StackPosition::Left => (config.stack_margin_left, config.main_margin_right),
+        StackPosition::Right => (config.main_margin_left, config.stack_margin_right),
+        StackPosition::Top => (config.stack_margin_top, config.main_margin_bottom),
+        StackPosition::Bottom => (config.main_margin_top, config.stack_margin_bottom),
+    };
+    let (proportion, across_max) = if vertical {
+        (
+            config.proportion_horizontal,
+            config.target_stage_height(view_rect.size.h),
+        )
+    } else {
+        (
+            config.proportion_vertical,
+            config.target_stage_width(view_rect.size.w),
+        )
+    };
+
+    let (start, len) = place_on_axis(along_loc, along_len, before, after, f64::INFINITY);
+    let gap = config.stack_main_gap.max(0.).min((len - 2.).max(0.));
+    let usable = (len - gap).max(2.);
+    let stage_len = (usable * proportion).round().clamp(1., usable - 1.);
+    let stack_len = usable - stage_len;
+    let (stack_start, stage_start) = if stack_first {
+        (start, start + stack_len + gap)
+    } else {
+        (start + stage_len + gap, start)
+    };
+
+    let across = |before, after| place_on_axis(across_loc, across_len, before, after, across_max);
+    let ((stack_across, stack_across_len), (stage_across, stage_across_len)) = if vertical {
+        (
+            across(config.stack_margin_top, config.stack_margin_bottom),
+            across(config.main_margin_top, config.main_margin_bottom),
+        )
+    } else {
+        (
+            across(config.stack_margin_left, config.stack_margin_right),
+            across(config.main_margin_left, config.main_margin_right),
+        )
+    };
+
+    let rect = |along, along_len, across, across_len| {
+        if vertical {
+            Rectangle::new(
+                Point::from((along, across)),
+                Size::from((along_len, across_len)),
+            )
+        } else {
+            Rectangle::new(
+                Point::from((across, along)),
+                Size::from((across_len, along_len)),
+            )
         }
-        StackPosition::Right => {
-            let frame_h = config
-                .target_stage_height(view_rect.size.h)
-                .min(outer.size.h)
-                .max(1.);
-            let frame_y = outer.loc.y + (outer.size.h - frame_h) / 2.;
-            let gap = config.stack_main_gap.min((outer.size.w - 2.).max(0.));
-            let usable = (outer.size.w - gap).max(2.);
-            let stage_w = (usable * config.proportion_horizontal).clamp(1., usable - 1.);
-            let stack_w = usable - stage_w;
-            StageAreas {
-                stack_area: Rectangle::new(
-                    Point::from((outer.loc.x + stage_w + gap, frame_y)),
-                    Size::from((stack_w, frame_h)),
-                ),
-                stage_area: Rectangle::new(
-                    Point::from((outer.loc.x, frame_y)),
-                    Size::from((stage_w, frame_h)),
-                ),
-            }
-        }
-        StackPosition::Top => {
-            let frame_w = config
-                .target_stage_width(view_rect.size.w)
-                .min(outer.size.w)
-                .max(1.);
-            let frame_x = outer.loc.x + (outer.size.w - frame_w) / 2.;
-            let gap = config.stack_main_gap.min((outer.size.h - 2.).max(0.));
-            let usable = (outer.size.h - gap).max(2.);
-            let stage_h = (usable * config.proportion_vertical).clamp(1., usable - 1.);
-            let stack_h = usable - stage_h;
-            StageAreas {
-                stack_area: Rectangle::new(
-                    Point::from((frame_x, outer.loc.y)),
-                    Size::from((frame_w, stack_h)),
-                ),
-                stage_area: Rectangle::new(
-                    Point::from((frame_x, outer.loc.y + stack_h + gap)),
-                    Size::from((frame_w, stage_h)),
-                ),
-            }
-        }
-        StackPosition::Bottom => {
-            let frame_w = config
-                .target_stage_width(view_rect.size.w)
-                .min(outer.size.w)
-                .max(1.);
-            let frame_x = outer.loc.x + (outer.size.w - frame_w) / 2.;
-            let gap = config.stack_main_gap.min((outer.size.h - 2.).max(0.));
-            let usable = (outer.size.h - gap).max(2.);
-            let stage_h = (usable * config.proportion_vertical).clamp(1., usable - 1.);
-            let stack_h = usable - stage_h;
-            StageAreas {
-                stack_area: Rectangle::new(
-                    Point::from((frame_x, outer.loc.y + stage_h + gap)),
-                    Size::from((frame_w, stack_h)),
-                ),
-                stage_area: Rectangle::new(
-                    Point::from((frame_x, outer.loc.y)),
-                    Size::from((frame_w, stage_h)),
-                ),
-            }
+    };
+    StageAreas {
+        stack_area: rect(stack_start, stack_len, stack_across, stack_across_len),
+        stage_area: rect(stage_start, stage_len, stage_across, stage_across_len),
+    }
+}
+
+/// Stage region while the cast strip is hidden.
+///
+/// With `auto-hide-center-main` the stage keeps its size and moves to the center. Otherwise it also
+/// takes the space left by the strip.
+fn compute_hidden_stack_stage_area(
+    view_rect: Rectangle<f64, Logical>,
+    working_area: Rectangle<f64, Logical>,
+    config: &StageManagerConfig,
+) -> Rectangle<f64, Logical> {
+    let mut size = compute_areas(view_rect, working_area, config)
+        .stage_area
+        .size;
+    if !config.auto_hide_center_main {
+        if config.stack_position.is_vertical() {
+            size.w = f64::INFINITY;
+        } else {
+            size.h = f64::INFINITY;
         }
     }
+
+    let (x, w) = place_on_axis(
+        working_area.loc.x,
+        working_area.size.w,
+        config.main_margin_left,
+        config.main_margin_right,
+        size.w,
+    );
+    let (y, h) = place_on_axis(
+        working_area.loc.y,
+        working_area.size.h,
+        config.main_margin_top,
+        config.main_margin_bottom,
+        size.h,
+    );
+    Rectangle::new(Point::from((x, y)), Size::from((w, h)))
 }
 
 fn cast_stack_window_ids<W: LayoutElement>(state: &StageManagerState<W>) -> Vec<W::Id> {
     state
         .cast_groups
         .iter()
-        .chain(state.hidden_groups.iter())
         .filter_map(|group| group.windows.first().cloned())
         .collect()
 }
@@ -1354,12 +1335,10 @@ pub fn strip_drag_end<W: LayoutElement>(
     let view_rect = workspace.view_rect();
 
     let changed = if pointer_in_stage_area(pointer, view_rect, working_area, config) {
-        workspace.stage_manager_save_active_sizes();
         state.on_window_dragged_to_stage(workspace, window.clone(), config.max_cast_groups)
     } else if pointer_in_stack_area(pointer, view_rect, working_area, config)
         && state.is_stage_window(window)
     {
-        workspace.stage_manager_save_active_sizes();
         state.on_window_dragged_to_cast(workspace, window.clone(), config.max_cast_groups)
     } else {
         false
@@ -1406,6 +1385,8 @@ pub fn scroll_cast<W: LayoutElement>(
 
     let delta = delta_y * STACK_SCROLL_MOUSE_FACTOR;
     let old = state.cast_scroll_offset;
+    // Don't snap back to the focused thumbnail until the focus changes.
+    state.scrolled_away_from = workspace.active_window().map(|w| w.id().clone());
     state.cast_scroll_offset = (state.cast_scroll_offset + delta).clamp(0., max_scroll);
 
     if (state.cast_scroll_offset - old).abs() < f64::EPSILON {
@@ -1423,7 +1404,7 @@ pub fn pointer_motion<W: LayoutElement>(
     state: &mut StageManagerState<W>,
     point: Point<f64, Logical>,
 ) -> bool {
-    if state.parallel_stage_active(workspace) && !config.auto_hide_stack {
+    if state.parallel_stage_active() && !config.auto_hide_stack {
         return false;
     }
 
@@ -1539,7 +1520,7 @@ pub fn tick_auto_use_as_main<W: LayoutElement>(
         return had_state;
     }
 
-    if state.parallel_stage_active(workspace) {
+    if state.parallel_stage_active() {
         let had_state = state.interaction_target.is_some() || state.interaction_since.is_some();
         state.clear_auto_use_as_main_timer();
         return had_state;
@@ -1593,7 +1574,6 @@ pub fn tick_auto_use_as_main<W: LayoutElement>(
         return changed;
     }
 
-    workspace.stage_manager_save_active_sizes();
     state.consume_promote_defer(&id);
     state.set_stage_single(workspace, id, config.max_cast_groups);
     state.interaction_target = None;
@@ -1690,6 +1670,23 @@ fn move_to_floating<W: LayoutElement>(workspace: &mut Workspace<W>, id: &W::Id) 
     }
 }
 
+/// Largest scroll offset of a strip with `count` thumbnails.
+fn max_cast_scroll(
+    count: usize,
+    thumb_extent: f64,
+    slot_gap: f64,
+    areas: StageAreas,
+    vertical: bool,
+) -> f64 {
+    let content = (count as f64 * (thumb_extent + slot_gap) - slot_gap).max(0.);
+    let viewport = if vertical {
+        areas.stack_area.size.h
+    } else {
+        areas.stack_area.size.w
+    };
+    (content - viewport).max(0.)
+}
+
 /// Scroll the cast stack so the focused cast thumbnail stays visible.
 fn scroll_stack_to_focused_cast<W: LayoutElement>(
     workspace: &Workspace<W>,
@@ -1702,7 +1699,14 @@ fn scroll_stack_to_focused_cast<W: LayoutElement>(
     let Some(window) = workspace.active_window() else {
         return;
     };
-    let Some(index) = state.cast_index_for(window.id()) else {
+    if state.scrolled_away_from.as_ref() == Some(window.id()) {
+        return;
+    }
+    state.scrolled_away_from = None;
+    let Some(index) = state
+        .cast_index_for(window.id())
+        .filter(|idx| *idx < state.cast_groups.len())
+    else {
         return;
     };
 
@@ -1719,30 +1723,21 @@ fn scroll_stack_to_focused_cast<W: LayoutElement>(
         return;
     }
 
-    let content_extent = n as f64 * (thumb_extent + slot_gap) - slot_gap;
+    let max_scroll = max_cast_scroll(n, thumb_extent, slot_gap, areas, vertical);
     let viewport_extent = if vertical {
         areas.stack_area.size.h
     } else {
         areas.stack_area.size.w
     };
-    let max_scroll = (content_extent - viewport_extent).max(0.);
 
-    let origin = if vertical {
-        areas.stack_area.loc.y
-    } else {
-        areas.stack_area.loc.x
-    };
-    let viewport_end = origin + viewport_extent;
-
-    let item_start =
-        origin + slot_gap + index as f64 * (thumb_extent + slot_gap) - state.cast_scroll_offset;
+    let item_start = index as f64 * (thumb_extent + slot_gap);
     let item_end = item_start + thumb_extent;
 
     let mut scroll = state.cast_scroll_offset;
-    if item_start < origin {
-        scroll = (scroll - (origin - item_start)).max(0.);
-    } else if item_end > viewport_end {
-        scroll = (scroll + (item_end - viewport_end)).min(max_scroll);
+    if item_start < scroll {
+        scroll = item_start;
+    } else if item_end > scroll + viewport_extent {
+        scroll = (item_end - viewport_extent).min(max_scroll);
     }
 
     state.cast_scroll_offset = scroll;
@@ -1754,12 +1749,12 @@ fn cast_thumb_size(
     config: &StageManagerConfig,
 ) -> (i32, i32) {
     if config.stack_position.is_vertical() {
-        let thumb_width = (areas.stack_area.size.w - STACK_INSET * 2.).round().max(1.) as i32;
+        let thumb_width = areas.stack_area.size.w.round().max(1.) as i32;
         let thumb_height = (view_rect.size.h * config.thumb_scale).round().max(1.) as i32;
         (thumb_width, thumb_height)
     } else {
         let thumb_width = (view_rect.size.w * config.thumb_scale).round().max(1.) as i32;
-        let thumb_height = (areas.stack_area.size.h - STACK_INSET * 2.).round().max(1.) as i32;
+        let thumb_height = areas.stack_area.size.h.round().max(1.) as i32;
         (thumb_width, thumb_height)
     }
 }
@@ -1783,17 +1778,10 @@ fn apply_geometry<W: LayoutElement>(
         areas.stage_area
     } else {
         hide_cast_strip(workspace, state);
-        working_area
+        compute_hidden_stack_stage_area(view_rect, working_area, config)
     };
 
-    apply_stage_geometry(
-        workspace,
-        config,
-        stage_area,
-        view_rect.size,
-        state,
-        stack_visible,
-    );
+    apply_stage_geometry(workspace, stage_area, state);
 
     if let Some(active) = workspace.active_window().map(|w| w.id().clone()) {
         if state.is_cast_window(&active) {
@@ -1834,162 +1822,72 @@ fn apply_cast_strip<W: LayoutElement>(
     thumb_height: i32,
     state: &mut StageManagerState<W>,
 ) -> Vec<CastGroupLayout> {
-    let mut layouts = Vec::new();
-    let thumb_w = f64::from(thumb_width);
-    let thumb_h = f64::from(thumb_height);
+    let thumb = Size::from((f64::from(thumb_width), f64::from(thumb_height)));
     let slot_gap = workspace.options.layout.gaps;
     let vertical = config.stack_position.is_vertical();
+    let step = if vertical { thumb.h } else { thumb.w } + slot_gap;
 
-    let all_groups: Vec<&StageGroup<W>> = state
-        .cast_groups
-        .iter()
-        .chain(state.hidden_groups.iter())
-        .collect();
+    let max_scroll = max_cast_scroll(
+        state.cast_groups.len(),
+        step - slot_gap,
+        slot_gap,
+        areas,
+        vertical,
+    );
+    state.cast_scroll_offset = state.cast_scroll_offset.clamp(0., max_scroll);
 
-    if vertical {
-        let thumb_x = match config.stack_position {
-            StackPosition::Left => areas.stack_area.loc.x + STACK_INSET,
-            StackPosition::Right => {
-                areas.stack_area.loc.x + areas.stack_area.size.w - thumb_w - STACK_INSET
-            }
-            _ => unreachable!(),
-        };
-        let mut y_cursor = areas.stack_area.loc.y + slot_gap - state.cast_scroll_offset;
-
-        for group in all_groups {
-            y_cursor = layout_cast_group_slot(
-                workspace,
-                thumb_width,
-                thumb_height,
-                thumb_w,
-                thumb_h,
-                thumb_x,
-                y_cursor,
-                slot_gap,
-                group,
-                &mut layouts,
-            );
+    let mut layouts = Vec::new();
+    for (idx, group) in state.cast_groups.iter().enumerate() {
+        let offset = idx as f64 * step - state.cast_scroll_offset;
+        let mut pos = areas.stack_area.loc;
+        if vertical {
+            pos.y += offset;
+        } else {
+            pos.x += offset;
         }
-    } else {
-        let thumb_y = match config.stack_position {
-            StackPosition::Top => areas.stack_area.loc.y + STACK_INSET,
-            StackPosition::Bottom => {
-                areas.stack_area.loc.y + areas.stack_area.size.h - thumb_h - STACK_INSET
-            }
-            _ => unreachable!(),
-        };
-        let mut x_cursor = areas.stack_area.loc.x + slot_gap - state.cast_scroll_offset;
-
-        for group in all_groups {
-            x_cursor = layout_cast_group_slot_horizontal(
-                workspace,
-                thumb_width,
-                thumb_height,
-                thumb_w,
-                thumb_h,
-                x_cursor,
-                thumb_y,
-                slot_gap,
-                group,
-                &mut layouts,
-            );
-        }
+        let rect = Rectangle::new(pos, thumb);
+        layouts.push(CastGroupLayout { rect });
+        layout_cast_group_slot(workspace, rect, areas.stack_area, group);
     }
 
-    let content_extent = cast_content_extent(&layouts, slot_gap, vertical);
-    let viewport_extent = if vertical {
-        areas.stack_area.size.h
-    } else {
-        areas.stack_area.size.w
-    };
-    let max_scroll = (content_extent - viewport_extent).max(0.);
-    state.cast_scroll_offset = state.cast_scroll_offset.clamp(0., max_scroll);
+    // Groups over max-cast-groups stay out of the strip until there is room.
+    for id in state.hidden_groups.iter().flat_map(|group| &group.windows) {
+        move_to_floating(workspace, id);
+        workspace.floating.set_stage_manager_strip_inert(id);
+    }
 
     layouts
 }
 
-/// Lay out one cast slot in a vertical stack: front window on top, siblings stacked inert.
+/// Lay out one cast slot: front window visible, siblings stacked inert.
 fn layout_cast_group_slot<W: LayoutElement>(
     workspace: &mut Workspace<W>,
-    thumb_width: i32,
-    thumb_height: i32,
-    thumb_w: f64,
-    thumb_h: f64,
-    x: f64,
-    y_cursor: f64,
-    slot_gap: f64,
+    rect: Rectangle<f64, Logical>,
+    stack_area: Rectangle<f64, Logical>,
     group: &StageGroup<W>,
-    layouts: &mut Vec<CastGroupLayout>,
-) -> f64 {
-    let pos = Point::from((x, y_cursor));
-    let rect = Rectangle::new(pos, Size::from((thumb_w, thumb_h)));
-
-    if let Some(front) = group.windows.first() {
-        move_to_floating(workspace, front);
-        if !workspace.floating.has_window(front) {
-            return y_cursor;
-        }
-
-        set_strip_thumb_geometry(workspace, front, thumb_width, thumb_height, pos);
-        for id in group.windows.iter().skip(1) {
-            move_to_floating(workspace, id);
-            if workspace.floating.has_window(id) {
-                workspace.floating.set_stage_manager_strip_inert(id);
-            }
-        }
-        workspace.floating.raise_to_top(front);
-    }
-
-    layouts.push(CastGroupLayout { rect });
-    y_cursor + thumb_h + slot_gap
-}
-
-/// Lay out one cast slot in a horizontal stack.
-fn layout_cast_group_slot_horizontal<W: LayoutElement>(
-    workspace: &mut Workspace<W>,
-    thumb_width: i32,
-    thumb_height: i32,
-    thumb_w: f64,
-    thumb_h: f64,
-    x_cursor: f64,
-    y: f64,
-    slot_gap: f64,
-    group: &StageGroup<W>,
-    layouts: &mut Vec<CastGroupLayout>,
-) -> f64 {
-    let pos = Point::from((x_cursor, y));
-    let rect = Rectangle::new(pos, Size::from((thumb_w, thumb_h)));
-
-    if let Some(front) = group.windows.first() {
-        move_to_floating(workspace, front);
-        if !workspace.floating.has_window(front) {
-            return x_cursor;
-        }
-
-        set_strip_thumb_geometry(workspace, front, thumb_width, thumb_height, pos);
-        for id in group.windows.iter().skip(1) {
-            move_to_floating(workspace, id);
-            if workspace.floating.has_window(id) {
-                workspace.floating.set_stage_manager_strip_inert(id);
-            }
-        }
-        workspace.floating.raise_to_top(front);
-    }
-
-    layouts.push(CastGroupLayout { rect });
-    x_cursor + thumb_w + slot_gap
-}
-
-fn set_strip_thumb_geometry<W: LayoutElement>(
-    workspace: &mut Workspace<W>,
-    id: &W::Id,
-    width: i32,
-    height: i32,
-    pos: Point<f64, Logical>,
 ) {
-    workspace
-        .floating
-        .set_stage_manager_strip_geometry(id, Size::from((width, height)), pos, true);
+    for id in &group.windows {
+        move_to_floating(workspace, id);
+    }
+    let Some((front, siblings)) = group.windows.split_first() else {
+        return;
+    };
+    for id in siblings {
+        workspace.floating.set_stage_manager_strip_inert(id);
+    }
+
+    match rect.intersection(stack_area) {
+        Some(visible) if visible.size.w > 0. && visible.size.h > 0. => {
+            // Crop thumbnails scrolled partially out of the strip.
+            let clip =
+                (visible != rect).then(|| Rectangle::new(visible.loc - rect.loc, visible.size));
+            workspace
+                .floating
+                .set_stage_manager_strip_geometry(front, rect, clip);
+            workspace.floating.raise_to_top(front);
+        }
+        _ => workspace.floating.set_stage_manager_strip_inert(front),
+    }
 }
 
 fn is_stage_child_overlay<W: LayoutElement>(
@@ -2025,61 +1923,59 @@ fn raise_stage_group_z_order<W: LayoutElement>(
 
 fn apply_stage_geometry<W: LayoutElement>(
     workspace: &mut Workspace<W>,
-    _config: &StageManagerConfig,
     stage_area: Rectangle<f64, Logical>,
-    _output_size: Size<f64, Logical>,
     state: &StageManagerState<W>,
-    _stack_visible: bool,
 ) {
     let Some(group) = &state.active_group else {
         return;
     };
 
-    let primary_windows: Vec<_> = group
-        .windows
-        .iter()
-        .filter(|id| !is_stage_child_overlay(workspace, state, id))
-        .cloned()
-        .collect();
+    for id in &group.windows {
+        move_to_floating(workspace, id);
+    }
+
+    let primary_windows = state.primary_windows();
     let n = primary_windows.len();
     if n == 0 {
         return;
     }
 
     let gap = workspace.options.layout.gaps;
-    let total_gap = gap * (n.saturating_sub(1)) as f64;
-    let stage_inner_width = stage_area.size.w.max(1.);
-    let stage_inner_height = stage_area.size.h.max(1.);
-
-    for id in &group.windows {
-        move_to_floating(workspace, id);
-    }
+    let slot_width = ((stage_area.size.w - gap * (n - 1) as f64) / n as f64)
+        .floor()
+        .max(1.);
 
     for (i, id) in primary_windows.iter().enumerate() {
         if !workspace.floating.has_window(id) {
             continue;
         }
 
-        // App geometry is state inside the Main region, never an input to the Main/Stage split.
-        // Preserve the live/saved app size and clamp it only when it exceeds the fixed region.
-        // A fresh app has no Stage Manager size yet. Use the Main-region default rather than the
-        // client's transient pre-map size; after the first user resize, saved_size preserves it.
-        let saved_size = workspace.floating.stage_manager_saved_size(id);
-        let size = resolve_stage_window_size(saved_size, stage_inner_width, stage_inner_height);
+        let mut slot = stage_area;
+        // Parallel windows always split the stage evenly. A single window keeps the size and
+        // position that the user gave it, limited to the stage.
+        let (saved_size, saved_pos) = if n > 1 {
+            slot.loc.x += i as f64 * (slot_width + gap);
+            slot.size.w = slot_width;
+            (None, None)
+        } else {
+            (
+                workspace.floating.stage_manager_saved_size(id),
+                workspace.floating.stage_manager_saved_pos(id),
+            )
+        };
 
-        let slot_width = ((stage_inner_width - total_gap).max(1.) / n as f64).max(1.);
-        let slot_x = stage_area.loc.x + i as f64 * (slot_width + gap);
-        let default_pos = Point::from((
-            slot_x + (slot_width - f64::from(size.w)).max(0.) / 2.,
-            stage_area.loc.y + (stage_inner_height - f64::from(size.h)) / 2.,
-        ));
-        let requested_pos = workspace
-            .floating
-            .stage_manager_saved_pos(id)
+        // Sizes requested from the window don't include the border.
+        let available = workspace.floating.window_size_for_tile_size(id, slot.size);
+        let size = resolve_stage_window_size(saved_size, available.w, available.h);
+        let tile_size = workspace.floating.set_stage_window_size(id, size);
+
+        let pos = saved_pos
             .map(|pos| workspace.floating.scale_by_working_area(pos))
-            .unwrap_or(default_pos);
-        let pos = clamp_window_to_area(requested_pos, size, stage_area);
-        set_stage_window_geometry(workspace, id, size, pos);
+            .unwrap_or_else(|| {
+                slot.loc + (slot.size.to_point() - tile_size.to_point()).downscale(2.)
+            });
+        let pos = clamp_window_to_area(pos, tile_size, slot);
+        workspace.floating.set_tile_position(id, pos);
     }
 
     // Parent geometry must be final before positioning overlays. The vector is insertion-ordered,
@@ -2089,11 +1985,11 @@ fn apply_stage_geometry<W: LayoutElement>(
 
 fn clamp_window_to_area(
     pos: Point<f64, Logical>,
-    size: Size<i32, Logical>,
+    size: Size<f64, Logical>,
     area: Rectangle<f64, Logical>,
 ) -> Point<f64, Logical> {
-    let max_x = area.loc.x + (area.size.w - f64::from(size.w)).max(0.);
-    let max_y = area.loc.y + (area.size.h - f64::from(size.h)).max(0.);
+    let max_x = area.loc.x + (area.size.w - size.w).max(0.);
+    let max_y = area.loc.y + (area.size.h - size.h).max(0.);
     Point::from((
         pos.x.clamp(area.loc.x, max_x),
         pos.y.clamp(area.loc.y, max_y),
@@ -2153,7 +2049,7 @@ mod tests {
         assert_eq!(areas.stage_area.loc.y, expected_y);
         assert_eq!(areas.stack_area.size.h, expected_height);
         assert_eq!(areas.stage_area.size.h, expected_height);
-        assert_eq!(areas.stage_area.size.w, usable_width * 0.85);
+        assert_eq!(areas.stage_area.size.w, (usable_width * 0.85).round());
         assert_eq!(
             areas.stage_area.loc.x - (areas.stack_area.loc.x + areas.stack_area.size.w),
             2.
@@ -2209,7 +2105,7 @@ mod tests {
         let areas = compute_areas(view_rect, working_area, &config);
         assert_eq!(
             areas.stack_area,
-            Rectangle::new(Point::from((3., 19.)), Size::from((194., 758.)))
+            Rectangle::new(Point::from((3., 7.)), Size::from((194., 782.)))
         );
         assert_eq!(
             areas.stage_area,
@@ -2219,6 +2115,68 @@ mod tests {
             areas.stage_area.loc.x - (areas.stack_area.loc.x + areas.stack_area.size.w),
             10.
         );
+    }
+
+    #[test]
+    fn stack_and_stage_margins_are_independent_on_every_side() {
+        let view_rect = Rectangle::from_size(Size::from((1000., 800.)));
+        let end =
+            |r: Rectangle<f64, Logical>| (1000. - r.loc.x - r.size.w, 800. - r.loc.y - r.size.h);
+        for pos in [
+            StackPosition::Left,
+            StackPosition::Right,
+            StackPosition::Top,
+            StackPosition::Bottom,
+        ] {
+            let config = StageManagerConfig {
+                stack_position: pos,
+                proportion_horizontal: if pos.is_vertical() { 0.7 } else { 1. },
+                proportion_vertical: if pos.is_vertical() { 1. } else { 0.7 },
+                stack_main_gap: 6.,
+                stack_margin_left: 1.,
+                stack_margin_right: 2.,
+                stack_margin_top: 3.,
+                stack_margin_bottom: 4.,
+                main_margin_left: 10.,
+                main_margin_right: 20.,
+                main_margin_top: 30.,
+                main_margin_bottom: 40.,
+                ..Default::default()
+            };
+            let StageAreas {
+                stack_area: stack,
+                stage_area: stage,
+            } = compute_areas(view_rect, view_rect, &config);
+
+            if pos != StackPosition::Right {
+                assert_eq!(stack.loc.x, 1., "{pos:?}");
+            }
+            if pos != StackPosition::Left {
+                assert_eq!(end(stack).0, 2., "{pos:?}");
+                assert_eq!(stage.loc.x, 10., "{pos:?}");
+            }
+            if pos != StackPosition::Bottom {
+                assert_eq!(stack.loc.y, 3., "{pos:?}");
+            }
+            if pos != StackPosition::Top {
+                assert_eq!(end(stack).1, 4., "{pos:?}");
+                assert_eq!(stage.loc.y, 30., "{pos:?}");
+            }
+            if pos != StackPosition::Right {
+                assert_eq!(end(stage).0, 20., "{pos:?}");
+            }
+            if pos != StackPosition::Bottom {
+                assert_eq!(end(stage).1, 40., "{pos:?}");
+            }
+
+            let gap = match pos {
+                StackPosition::Left => stage.loc.x - stack.loc.x - stack.size.w,
+                StackPosition::Right => stack.loc.x - stage.loc.x - stage.size.w,
+                StackPosition::Top => stage.loc.y - stack.loc.y - stack.size.h,
+                StackPosition::Bottom => stack.loc.y - stage.loc.y - stage.size.h,
+            };
+            assert_eq!(gap, 6., "{pos:?}");
+        }
     }
 
     #[test]
@@ -2246,32 +2204,10 @@ mod tests {
     #[test]
     fn app_geometry_is_clamped_inside_main_region() {
         let area = Rectangle::new(Point::from((100., 50.)), Size::from((800., 600.)));
-        let size = Size::from((300, 200));
+        let size = Size::from((300., 200.));
         assert_eq!(
             clamp_window_to_area(Point::from((-50., 700.)), size, area),
             Point::from((100., 450.))
         );
     }
-}
-
-fn set_stage_window_geometry<W: LayoutElement>(
-    workspace: &mut Workspace<W>,
-    id: &W::Id,
-    size: Size<i32, Logical>,
-    pos: Point<f64, Logical>,
-) {
-    workspace
-        .floating
-        .snapshot_stage_manager_initial_if_needed(id, size, pos);
-    workspace.floating.clear_stage_manager_thumb(id);
-    workspace
-        .floating
-        .set_window_width(Some(id), SizeChange::SetFixed(size.w), false);
-    workspace
-        .floating
-        .set_window_height(Some(id), SizeChange::SetFixed(size.h), false);
-    workspace.floating.set_tile_position(id, pos);
-    // Keep the floating position authoritative. Clearing it on every layout pass made keyboard
-    // moves and pointer drops snap back to the default position.
-    workspace.floating.mark_user_position(id);
 }

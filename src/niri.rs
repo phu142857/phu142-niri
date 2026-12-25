@@ -8089,9 +8089,8 @@ impl Niri {
         // Per-monitor focus when the pointer enters another output. This runs even when
         // focus-follows-mouse is disabled so each monitor keeps its own main/stage focus.
         if let Some(output) = &new_focus.output {
-            // Compare against the active monitor, not current_focus.output: both are computed at
-            // the same pointer location, so they would always match and we'd never switch monitors.
-            if self.layout.active_output().map(|o| o as *const _) != Some(output as *const _) {
+            let prev_output = self.output_under(prev_location).map(|(output, _)| output);
+            if prev_output != Some(output) && self.layout.active_output() != Some(output) {
                 self.layout.focus_output(output);
                 self.layout.focus_follows_mouse_enter_output(output);
                 self.layer_shell_on_demand_focus = None;

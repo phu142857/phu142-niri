@@ -5,7 +5,7 @@ use niri_config::utils::MergeWith as _;
 use niri_config::{Color, CornerRadius, GradientInterpolation};
 use niri_ipc::WindowLayout;
 use smithay::backend::renderer::element::utils::{
-    Relocate, RelocateRenderElement, RescaleRenderElement,
+    CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement,
 };
 use smithay::backend::renderer::element::{Element, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
@@ -128,15 +128,18 @@ pub struct Tile<W: LayoutElement> {
     /// rendered at full size, clipped, then rescaled into the thumb (macOS-style live preview).
     stage_manager_thumb: Option<Size<f64, Logical>>,
 
+    /// Part of the thumbnail inside the strip, relative to the tile, when it's scrolled partially
+    /// out of view.
+    stage_manager_thumb_clip: Option<Rectangle<f64, Logical>>,
+
     /// Remembered stage size for Stage Manager (survives strip ↔ stage moves).
     stage_manager_saved_size: Option<Size<i32, Logical>>,
 
     /// Remembered stage position for Stage Manager (survives strip ↔ stage moves).
     stage_manager_saved_pos: Option<Point<f64, SizeFrac>>,
 
-    /// Layout when the window was first placed on the main stage (for reset).
-    stage_manager_initial_size: Option<Size<i32, Logical>>,
-    stage_manager_initial_pos: Option<Point<f64, SizeFrac>>,
+    /// Size of the window before it was first resized to fill the stage.
+    stage_manager_natural_size: Option<Size<i32, Logical>>,
 
     /// Parked off-screen: not rendered and not hit-tested (cast group siblings).
     stage_manager_strip_inert: bool,
@@ -166,6 +169,9 @@ niri_render_elements! {
         BackgroundEffect = BackgroundEffectElement,
         StageManagerThumb =
             RelocateRenderElement<RescaleRenderElement<StageManagerThumbRenderElement<R>>>,
+        StageManagerThumbClipped = CropRenderElement<
+            RelocateRenderElement<RescaleRenderElement<StageManagerThumbRenderElement<R>>>
+        >,
     }
 }
 
@@ -251,16 +257,17 @@ impl<W: LayoutElement> Tile<W> {
             clock,
             options,
             stage_manager_thumb: None,
+            stage_manager_thumb_clip: None,
             stage_manager_saved_size: None,
             stage_manager_saved_pos: None,
-            stage_manager_initial_size: None,
-            stage_manager_initial_pos: None,
+            stage_manager_natural_size: None,
             stage_manager_strip_inert: false,
         }
     }
 
     pub fn set_stage_manager_thumb(&mut self, size: Option<Size<f64, Logical>>) {
         self.stage_manager_thumb = size;
+        self.stage_manager_thumb_clip = None;
         if size.is_some() {
             self.stage_manager_strip_inert = false;
         }
@@ -270,7 +277,24 @@ impl<W: LayoutElement> Tile<W> {
         self.stage_manager_strip_inert = inert;
         if inert {
             self.stage_manager_thumb = None;
+            self.stage_manager_thumb_clip = None;
         }
+    }
+
+    pub fn set_stage_manager_thumb_clip(&mut self, clip: Option<Rectangle<f64, Logical>>) {
+        self.stage_manager_thumb_clip = clip;
+    }
+
+    /// Visible part of the thumbnail, unless all of it is visible. A dragged thumbnail leaves the
+    /// strip, so it isn't clipped.
+    fn stage_manager_thumb_clip(&self) -> Option<Rectangle<f64, Logical>> {
+        self.stage_manager_thumb_clip
+            .filter(|_| self.interactive_move_offset == Point::from((0., 0.)))
+    }
+
+    /// Whether the tile is currently laid out by the cast strip.
+    pub fn is_stage_manager_cast(&self) -> bool {
+        self.stage_manager_thumb.is_some() || self.stage_manager_strip_inert
     }
 
     pub fn is_stage_manager_strip_inert(&self) -> bool {
@@ -293,20 +317,12 @@ impl<W: LayoutElement> Tile<W> {
         self.stage_manager_saved_pos
     }
 
-    pub fn set_stage_manager_initial_size(&mut self, size: Option<Size<i32, Logical>>) {
-        self.stage_manager_initial_size = size;
+    pub fn set_stage_manager_natural_size(&mut self, size: Option<Size<i32, Logical>>) {
+        self.stage_manager_natural_size = size;
     }
 
-    pub fn stage_manager_initial_size(&self) -> Option<Size<i32, Logical>> {
-        self.stage_manager_initial_size
-    }
-
-    pub fn set_stage_manager_initial_pos(&mut self, pos: Option<Point<f64, SizeFrac>>) {
-        self.stage_manager_initial_pos = pos;
-    }
-
-    pub fn stage_manager_initial_pos(&self) -> Option<Point<f64, SizeFrac>> {
-        self.stage_manager_initial_pos
+    pub fn stage_manager_natural_size(&self) -> Option<Size<i32, Logical>> {
+        self.stage_manager_natural_size
     }
 
     pub fn update_config(
@@ -1033,7 +1049,9 @@ impl<W: LayoutElement> Tile<W> {
         let point = point - offset;
 
         if self.stage_manager_thumb.is_some() {
-            let thumb_region = Rectangle::from_size(self.tile_size());
+            let thumb_region = self
+                .stage_manager_thumb_clip()
+                .unwrap_or_else(|| Rectangle::from_size(self.tile_size()));
             if thumb_region.contains(point) {
                 return Some(HitType::Activate {
                     is_tab_indicator: false,
@@ -1334,6 +1352,7 @@ impl<W: LayoutElement> Tile<W> {
 
         // If we're not resizing, render the window itself.
         let has_border_shader = BorderRenderElement::has_shader(ctx.renderer);
+        let thumb_clip_rect = self.stage_manager_thumb_clip();
         if !pushed_resize {
             if let Some(thumb) = self.stage_manager_thumb {
                 let border_offset = self
@@ -1427,6 +1446,9 @@ impl<W: LayoutElement> Tile<W> {
                     push(damage.into());
                 }
 
+                let crop = thumb_clip_rect.map(|clip| {
+                    Rectangle::new(location + clip.loc, clip.size).to_physical_precise_round(scale)
+                });
                 self.window.render_normal(
                     ctx.r(),
                     Point::from((0., 0.)),
@@ -1444,7 +1466,13 @@ impl<W: LayoutElement> Tile<W> {
                             preview_loc.to_physical_precise_round(scale),
                             Relocate::Relative,
                         );
-                        push(TileRenderElement::StageManagerThumb(elem));
+                        let Some(crop) = crop else {
+                            push(TileRenderElement::StageManagerThumb(elem));
+                            return;
+                        };
+                        if let Some(elem) = CropRenderElement::from_element(elem, scale, crop) {
+                            push(TileRenderElement::StageManagerThumbClipped(elem));
+                        }
                     },
                 );
             } else {
@@ -1566,7 +1594,11 @@ impl<W: LayoutElement> Tile<W> {
             }
         }
 
-        if let Some(width) = self.visual_border_width() {
+        // The border and the focus ring would stick out of the strip on a clipped thumbnail.
+        if let Some(width) = self
+            .visual_border_width()
+            .filter(|_| thumb_clip_rect.is_none())
+        {
             self.border.render(
                 ctx.renderer,
                 location + Point::from((width, width)),
@@ -1578,7 +1610,7 @@ impl<W: LayoutElement> Tile<W> {
         // being outside the monitor or obscured by a solid colored bar, but it is visible under
         // semitransparent bars in maximized state (which is a bit weird) and in the overview (also
         // a bit weird).
-        if focus_ring && expanded_progress < 1. {
+        if focus_ring && expanded_progress < 1. && thumb_clip_rect.is_none() {
             self.focus_ring
                 .render(ctx.renderer, location, &mut |elem| push(elem.into()));
         }

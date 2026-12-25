@@ -3891,14 +3891,14 @@ fn stage_manager_auto_hide_reveals_and_dismisses_from_edge() {
     let ws = stage_manager_test_workspace(&layout);
     let main = ws
         .tiles_with_render_positions()
-        .find(|(tile, _, _)| tile.window().id() == &1)
+        .find(|(tile, _, _)| tile.window().id() == &2)
         .unwrap();
     let main_size = main.0.tile_expected_or_current_size();
     assert!((main.1.x - (1280. - main_size.w) / 2.).abs() <= 1.);
     assert!((main.1.y - (720. - main_size.h) / 2.).abs() <= 1.);
     assert!(ws
         .tiles()
-        .find(|tile| tile.window().id() == &2)
+        .find(|tile| tile.window().id() == &1)
         .unwrap()
         .is_stage_manager_strip_inert());
 
@@ -3910,14 +3910,14 @@ fn stage_manager_auto_hide_reveals_and_dismisses_from_edge() {
     check_ops_on_layout(&mut layout, [Op::AdvanceAnimations { msec_delta: 1999 }]);
     assert!(stage_manager_test_workspace(&layout)
         .tiles()
-        .find(|tile| tile.window().id() == &2)
+        .find(|tile| tile.window().id() == &1)
         .unwrap()
         .is_stage_manager_strip_inert());
 
     check_ops_on_layout(&mut layout, [Op::AdvanceAnimations { msec_delta: 1 }]);
     assert!(!stage_manager_test_workspace(&layout)
         .tiles()
-        .find(|tile| tile.window().id() == &2)
+        .find(|tile| tile.window().id() == &1)
         .unwrap()
         .is_stage_manager_strip_inert());
 
@@ -3929,7 +3929,7 @@ fn stage_manager_auto_hide_reveals_and_dismisses_from_edge() {
     check_ops_on_layout(&mut layout, [Op::AdvanceAnimations { msec_delta: 1000 }]);
     assert!(stage_manager_test_workspace(&layout)
         .tiles()
-        .find(|tile| tile.window().id() == &2)
+        .find(|tile| tile.window().id() == &1)
         .unwrap()
         .is_stage_manager_strip_inert());
 }
@@ -3967,12 +3967,12 @@ fn stage_manager_auto_hide_uses_configured_stack_edge() {
         let ws = stage_manager_test_workspace(&layout);
         let main_pos = ws
             .tiles_with_render_positions()
-            .find(|(tile, _, _)| tile.window().id() == &1)
+            .find(|(tile, _, _)| tile.window().id() == &2)
             .unwrap()
             .1;
         let cast = ws
             .tiles_with_render_positions()
-            .find(|(tile, _, _)| tile.window().id() == &2)
+            .find(|(tile, _, _)| tile.window().id() == &1)
             .unwrap();
         assert!(!cast.0.is_stage_manager_strip_inert());
         match position {
@@ -4006,7 +4006,7 @@ fn stage_manager_auto_hide_reveal_zone_stays_on_output_edge_with_strut() {
     check_ops_on_layout(&mut layout, [Op::AdvanceAnimations { msec_delta: 2000 }]);
     assert!(!stage_manager_test_workspace(&layout)
         .tiles()
-        .find(|tile| tile.window().id() == &2)
+        .find(|tile| tile.window().id() == &1)
         .unwrap()
         .is_stage_manager_strip_inert());
 }
@@ -4028,20 +4028,312 @@ fn stage_manager_auto_hide_keyboard_reveals_and_returns_to_main() {
         .find(|ws| ws.has_window(&1))
         .unwrap();
     assert!(ws.focus_left());
-    assert_eq!(ws.active_window().map(LayoutElement::id), Some(&2));
+    assert_eq!(ws.active_window().map(LayoutElement::id), Some(&1));
     assert!(!ws
         .tiles()
-        .find(|tile| tile.window().id() == &2)
+        .find(|tile| tile.window().id() == &1)
         .unwrap()
         .is_stage_manager_strip_inert());
 
     assert!(ws.focus_right());
-    assert_eq!(ws.active_window().map(LayoutElement::id), Some(&1));
+    assert_eq!(ws.active_window().map(LayoutElement::id), Some(&2));
     assert!(ws
         .tiles()
-        .find(|tile| tile.window().id() == &2)
+        .find(|tile| tile.window().id() == &1)
         .unwrap()
         .is_stage_manager_strip_inert());
+}
+
+fn stage_manager_parsed_options(stage_manager: &str) -> Options {
+    let config = format!(
+        "layout {{
+            gaps 4
+            border {{
+                off
+            }}
+            stage-manager {{
+                {stage_manager}
+            }}
+        }}"
+    );
+    Options::from_config(&niri_config::Config::parse_mem(&config).unwrap())
+}
+
+fn stage_manager_add(id: usize) -> Op {
+    Op::AddWindow {
+        params: TestWindowParams::new(id),
+    }
+}
+
+fn stage_manager_layout(options: Options, windows: usize) -> Layout<TestWindow> {
+    let ops = std::iter::once(Op::AddOutput(0)).chain((1..=windows).map(stage_manager_add));
+    check_ops_with_options(options, ops)
+}
+
+/// Rectangle of a tile relative to its workspace. Main windows use the requested size.
+fn stage_manager_rect(layout: &Layout<TestWindow>, id: usize) -> Rectangle<f64, Logical> {
+    let ws = layout
+        .workspaces()
+        .find(|(_, _, ws)| ws.has_window(&id))
+        .unwrap()
+        .2;
+    ws.tiles_with_render_positions()
+        .find(|(tile, _, _)| tile.window().id() == &id)
+        .map(|(tile, pos, _)| {
+            let size = if ws.is_stage_manager_strip_window(&id) {
+                tile.tile_size()
+            } else {
+                tile.tile_expected_or_current_size()
+            };
+            Rectangle::new(pos, size)
+        })
+        .unwrap()
+}
+
+fn stage_manager_focus(layout: &Layout<TestWindow>) -> Option<usize> {
+    layout.focus().map(|win| *win.id())
+}
+
+fn stage_manager_is_cast(layout: &Layout<TestWindow>, id: usize) -> bool {
+    layout.is_stage_manager_strip_window(&id)
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Rectangle<f64, Logical> {
+    Rectangle::new(Point::from((x, y)), Size::from((w, h)))
+}
+
+const STAGE_MANAGER_MARGINS: &str = "
+    proportion-horizontal 0.8
+    proportion-vertical 1.0
+    thumb-scale 0.2
+    stack-main-gap 10
+    stack-margin-left 5
+    stack-margin-top 2
+    main-margin-right 15
+    main-margin-top 20
+    main-margin-bottom 30";
+
+#[test]
+fn stage_manager_margins_and_gap_are_exact() {
+    let options = stage_manager_parsed_options(STAGE_MANAGER_MARGINS);
+    let layout = stage_manager_layout(options, 2);
+    // 1280 - 5 - 15 - 10 = 1250, split into 250 and 1000.
+    assert_eq!(stage_manager_rect(&layout, 1), rect(5., 2., 250., 144.));
+    assert_eq!(stage_manager_rect(&layout, 2), rect(265., 20., 1000., 670.));
+}
+
+#[test]
+fn stage_manager_border_stays_inside_the_stage() {
+    let mut options = stage_manager_parsed_options(STAGE_MANAGER_MARGINS);
+    options.layout.border.off = false;
+    options.layout.border.width = 4.;
+    let layout = stage_manager_layout(options, 2);
+    assert_eq!(stage_manager_rect(&layout, 2), rect(265., 20., 1000., 670.));
+}
+
+#[test]
+fn stage_manager_margins_apply_while_the_strip_is_hidden() {
+    for (center, expected) in [
+        ("true", rect(134.5, 20., 1000., 670.)),
+        ("false", rect(4., 20., 1261., 670.)),
+    ] {
+        let options = stage_manager_parsed_options(&format!(
+            "{STAGE_MANAGER_MARGINS}
+            auto-hide-stack true
+            auto-hide-center-main {center}"
+        ));
+        let layout = stage_manager_layout(options, 2);
+        let actual = stage_manager_rect(&layout, 2);
+        assert_eq!(actual.size, expected.size);
+        assert!((actual.loc.x - expected.loc.x).abs() <= 1., "{actual:?}");
+        assert_eq!(actual.loc.y, expected.loc.y);
+    }
+}
+
+#[test]
+fn stage_manager_config_reload_resizes_known_windows() {
+    let old = "proportion-horizontal 0.7
+               proportion-vertical 0.8";
+    let mut layout = stage_manager_layout(stage_manager_parsed_options(old), 2);
+    for id in [1, 2] {
+        layout.activate_window(&id);
+        check_ops_on_layout(&mut layout, [Op::Communicate(id)]);
+    }
+
+    layout.update_options(stage_manager_parsed_options(STAGE_MANAGER_MARGINS));
+    layout.verify_invariants();
+    assert_eq!(stage_manager_rect(&layout, 2), rect(265., 20., 1000., 670.));
+}
+
+#[test]
+fn stage_manager_keeps_manual_size_until_reset() {
+    let options = stage_manager_parsed_options(STAGE_MANAGER_MARGINS);
+    let mut layout = stage_manager_layout(options, 2);
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::SetWindowWidth {
+                id: None,
+                change: SizeChange::SetFixed(600),
+            },
+            Op::Communicate(2),
+        ],
+    );
+    layout.activate_window(&1);
+    layout.activate_window(&2);
+    layout.verify_invariants();
+    let manual = stage_manager_rect(&layout, 2);
+    assert_eq!(manual, rect(465., 20., 600., 670.));
+
+    assert!(layout.stage_manager_reset_main_layout());
+    layout.verify_invariants();
+    assert_eq!(stage_manager_rect(&layout, 2), rect(265., 20., 1000., 670.));
+}
+
+#[test]
+fn stage_manager_interactive_resize_is_remembered() {
+    let options = stage_manager_parsed_options(STAGE_MANAGER_MARGINS);
+    let mut layout = stage_manager_layout(options, 2);
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::Communicate(2),
+            Op::InteractiveResizeBegin {
+                window: 2,
+                edges: ResizeEdge::RIGHT,
+            },
+            Op::InteractiveResizeUpdate {
+                window: 2,
+                dx: -300.,
+                dy: 0.,
+            },
+            Op::Communicate(2),
+            Op::InteractiveResizeEnd { window: 2 },
+        ],
+    );
+    layout.activate_window(&1);
+    layout.activate_window(&2);
+    layout.verify_invariants();
+    assert_eq!(stage_manager_rect(&layout, 2), rect(265., 20., 700., 670.));
+}
+
+#[test]
+fn stage_manager_new_window_is_focused_on_stage() {
+    for count in 1..=3 {
+        let layout = stage_manager_layout(stage_manager_test_options(), count);
+        assert_eq!(stage_manager_focus(&layout), Some(count));
+        assert!(!stage_manager_is_cast(&layout, count));
+    }
+}
+
+#[test]
+fn stage_manager_unfocused_window_opens_in_the_strip() {
+    let mut layout = stage_manager_layout(stage_manager_test_options(), 1);
+    layout.add_window(
+        TestWindow::new(TestWindowParams::new(2)),
+        AddWindowTarget::Auto,
+        None,
+        None,
+        false,
+        false,
+        ActivateWindow::No,
+    );
+    layout.verify_invariants();
+    assert!(!stage_manager_is_cast(&layout, 1));
+    assert!(stage_manager_is_cast(&layout, 2));
+    assert_eq!(stage_manager_focus(&layout), Some(1));
+}
+
+#[test]
+fn stage_manager_parallel_windows_sit_side_by_side() {
+    let options = stage_manager_parsed_options(STAGE_MANAGER_MARGINS);
+    let mut layout = stage_manager_layout(options, 3);
+    assert!(layout.active_workspace_mut().unwrap().focus_left());
+    assert_eq!(stage_manager_focus(&layout), Some(2));
+    assert!(layout.stage_manager_promote_parallel());
+    layout.verify_invariants();
+    assert_eq!(stage_manager_rect(&layout, 2), rect(265., 20., 498., 670.));
+    assert_eq!(stage_manager_rect(&layout, 3), rect(767., 20., 498., 670.));
+
+    // The remaining window takes the whole stage back.
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(3)]);
+    assert_eq!(stage_manager_rect(&layout, 2), rect(265., 20., 1000., 670.));
+    assert_eq!(stage_manager_focus(&layout), Some(2));
+}
+
+#[test]
+fn stage_manager_toggle_main_swaps_with_the_strip() {
+    let mut layout = stage_manager_layout(stage_manager_test_options(), 3);
+    assert!(layout.stage_manager_toggle_main());
+    layout.verify_invariants();
+    assert!(stage_manager_is_cast(&layout, 3));
+    assert!(!stage_manager_is_cast(&layout, 2));
+    assert_eq!(stage_manager_focus(&layout), Some(2));
+
+    // There is nothing to swap with.
+    let mut layout = stage_manager_layout(stage_manager_test_options(), 1);
+    assert!(!layout.stage_manager_toggle_main());
+    layout.verify_invariants();
+    assert_eq!(stage_manager_focus(&layout), Some(1));
+}
+
+#[test]
+fn stage_manager_closing_main_focuses_its_replacement() {
+    let mut layout = stage_manager_layout(stage_manager_test_options(), 3);
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(3)]);
+    assert!(!stage_manager_is_cast(&layout, 2));
+    assert_eq!(stage_manager_focus(&layout), Some(2));
+}
+
+#[test]
+fn stage_manager_max_cast_groups_limits_the_strip() {
+    let options = stage_manager_parsed_options("max-cast-groups 2");
+    let mut layout = stage_manager_layout(options, 5);
+    let shown = |layout: &Layout<TestWindow>| {
+        let mut ids: Vec<_> = stage_manager_test_workspace(layout)
+            .tiles()
+            .filter(|tile| !tile.is_stage_manager_strip_inert())
+            .map(|tile| *tile.window().id())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(shown(&layout), [3, 4, 5]);
+
+    // A hidden group comes back once there is room.
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(4)]);
+    assert_eq!(shown(&layout), [2, 3, 5]);
+}
+
+#[test]
+fn stage_manager_thumbnails_stay_inside_the_strip() {
+    let options = stage_manager_parsed_options(
+        "proportion-vertical 0.8
+        thumb-scale 0.2
+        max-cast-groups 12",
+    );
+    let mut layout = stage_manager_layout(options, 9);
+    let output = layout.outputs().next().unwrap().clone();
+    // The strip is 72..648. Thumbnails are 144 px high with 4 px between them.
+    let visible = |layout: &Layout<TestWindow>, y| {
+        stage_manager_test_workspace(layout)
+            .window_under(Point::from((60., y)))
+            .map(|(win, _)| *win.id())
+    };
+    assert_eq!(visible(&layout, 71.), None);
+    assert_eq!(visible(&layout, 73.), Some(8));
+    assert_eq!(visible(&layout, 647.), Some(5));
+    assert_eq!(visible(&layout, 649.), None);
+
+    for _ in 0..50 {
+        layout.stage_manager_scroll(&output, Point::from((60., 300.)), 50.);
+        layout.verify_invariants();
+    }
+    assert_eq!(visible(&layout, 71.), None);
+    assert_eq!(visible(&layout, 647.), Some(1));
+    assert_eq!(visible(&layout, 649.), None);
+    let last = stage_manager_rect(&layout, 1);
+    assert_eq!(last.loc.y + last.size.h, 648.);
 }
 
 #[test]

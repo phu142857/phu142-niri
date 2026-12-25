@@ -906,13 +906,31 @@ impl State {
                     return ShouldInterceptResult::InterceptOnly;
                 }
 
-                if this.niri.keyboard_pointer.active {
+                // The lock screen needs the keyboard to unlock.
+                if this.niri.keyboard_pointer.active && !this.niri.is_locked() {
                     let keyboard_pointer_key = raw.first().copied().or(modified);
-                    if crate::keyboard_pointer::is_allowed_bind_key(
-                        keyboard_pointer_key,
-                        modifiers,
-                        mod_key,
-                    ) {
+                    // The bind that enters this mode must also be able to leave it.
+                    let is_toggle = pressed && {
+                        let config = this.niri.config.borrow();
+                        find_bind(
+                            config.binds.0.iter(),
+                            mod_key,
+                            modified,
+                            raw,
+                            modifiers,
+                            config.input.disable_power_key_handling,
+                        )
+                        .is_some_and(|bind| {
+                            bind.action == BoundAction::Press(Action::ToggleKeyboardPointer)
+                        })
+                    };
+                    if is_toggle
+                        || crate::keyboard_pointer::is_allowed_bind_key(
+                            keyboard_pointer_key,
+                            modifiers,
+                            mod_key,
+                        )
+                    {
                         let res = {
                             let is_locked = this.niri.is_locked();
                             let is_in_screenshot = this.niri.screenshot_ui.is_open();
@@ -4018,20 +4036,7 @@ impl State {
                 }
 
                 if !is_overview_open {
-                    let location = pointer.current_location();
-                    let output = self
-                        .niri
-                        .output_under(location)
-                        .map(|(output, _)| output.clone());
-                    if let Some(output) = output {
-                        self.niri.layout.focus_output(&output);
-                    }
-
-                    if self.niri.layout.is_stage_manager_strip_window(&window) {
-                        self.niri.layout.stage_manager_promote_cast(&window);
-                    } else {
-                        self.niri.layout.activate_window(&window);
-                    }
+                    self.activate_clicked_window(&window);
                 }
 
                 // FIXME: granular.
@@ -4565,7 +4570,7 @@ impl State {
             let stage_scroll = self
                 .niri
                 .output_under(pos)
-                .map(|(output, pos_within_output)| (output.clone(), pos_within_output));
+                .map(|(output, pos)| (output.clone(), self.niri.viewport_content_pos(output, pos)));
             if let Some((output, pos_within_output)) = stage_scroll {
                 if self.niri.layout.stage_manager_scroll(
                     &output,
@@ -6172,6 +6177,21 @@ fn bind_allowed_during_screenshot(bind: &Bind, pressed: bool) -> bool {
     }
 }
 
+impl State {
+    /// Focus a window in response to a click, bringing it to the stage from the cast strip.
+    pub(crate) fn activate_clicked_window(&mut self, window: &smithay::desktop::Window) {
+        if let Some(output) = self.niri.output_under_cursor() {
+            self.niri.layout.focus_output(&output);
+        }
+
+        if self.niri.layout.is_stage_manager_strip_window(window) {
+            self.niri.layout.stage_manager_promote_cast(window);
+        } else {
+            self.niri.layout.activate_window(window);
+        }
+    }
+}
+
 /// When viewport zoom is active, remap Mod+Equal/Mod+Minus to zoom in/out instead of
 /// whatever they are bound to (e.g. set-column-width). When zoom is off, the original bind
 /// is returned unchanged — no persistent override state.
@@ -6197,6 +6217,7 @@ fn override_bind_for_viewport_zoom(niri: &crate::niri::Niri, bind: Bind) -> Bind
         ..bind
     }
 }
+
 pub fn apply_libinput_settings(
     config: &niri_config::Input,
     device: &mut input::Device,

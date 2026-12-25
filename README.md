@@ -17,7 +17,7 @@ Stage Manager chia màn hình thành hai vùng:
 
 | Vùng             | Mô tả                                                                     |
 | ---------------- | ------------------------------------------------------------------------- |
-| **Main (stage)** | Ứng dụng chính; kích thước theo `proportion-horizontal` × 1920 và `proportion-vertical` × 1080 |
+| **Main (stage)** | Ứng dụng chính; kích thước theo `proportion-*` và `main-margin-*` |
 | **Cast strip**   | Các app khác hiển thị thumbnail trên cạnh màn hình (`stack-position`); click để đưa lên main      |
 
 
@@ -136,10 +136,13 @@ layout {
 
 | Tuỳ chọn | Giá trị ví dụ | Ý nghĩa |
 | -------- | ------------- | ------- |
-| `proportion-horizontal` | `0.825` | Chiều rộng main = 0.825 × **1920** → **1584 px** |
-| `proportion-vertical` | `0.92` | Chiều cao main = 0.92 × **1080** → **994 px** |
+| `proportion-horizontal` | `0.825` | Phần chiều rộng dành cho main, sau khi trừ margin và khe; stack lấy phần còn lại |
+| `proportion-vertical` | `0.92` | Chiều cao **tối đa** của main và stack, theo chiều cao màn hình. Đặt `1.0` để chỉ margin quyết định |
+| `stack-main-gap` | `2` | Khe giữa stack và main |
+| `stack-margin-left/right/top/bottom` | `4` | Khoảng cách từ stack tới mép màn hình |
+| `main-margin-left/right/top/bottom` | `4` | Khoảng cách từ main tới mép màn hình |
 | `stack-position` | `"left"` | Cast strip bên trái (`right`, `top`, `bottom`) |
-| `max-cast-groups` | `2` | Tối đa 2 nhóm thumbnail trên strip |
+| `max-cast-groups` | `2` | Tối đa 2 thumbnail trên strip (mặc định 6). App dư bị ẩn, vẫn mở được bằng Alt+Tab, và hiện lại khi có chỗ |
 | `thumb-scale` | `0.19` | Kích thước thumbnail (0.1 – 0.3) |
 | `auto-use-as-main` | `true` | Focus thumbnail (bàn phím) → tự lên main |
 | `auto-use-as-main-delay-ms` | `0` | Không chờ; lên main ngay khi focus stack |
@@ -147,7 +150,11 @@ layout {
 | `auto-hide-reveal-delay-ms` | `2000` | Giữ chuột ở cạnh màn hình 2 giây để hiện strip |
 | `auto-hide-dismiss-delay-ms` | `1000` | Ẩn strip sau khi chuột rời strip 1 giây |
 | `auto-hide-edge-width` | `4` | Độ rộng vùng kích hoạt sát cạnh, tính bằng logical pixel |
-| `auto-hide-center-main` | `true` | Khi strip ẩn, căn giữa main trong toàn working area theo kích thước đã lưu |
+| `auto-hide-center-main` | `true` | Khi strip ẩn, căn giữa main và giữ nguyên kích thước. `false`: main chiếm luôn chỗ của strip |
+
+Với stack `top`/`bottom` thì vai trò của hai `proportion-*` đổi cho nhau. Margin ở cạnh chung của stack và main không dùng đến; cạnh đó chỉ theo `stack-main-gap`.
+
+Kích thước và vị trí chỉ được nhớ khi bạn tự chỉnh; cửa sổ chưa chỉnh luôn theo config. `Mod+C` (`stage-manager-reset-main-layout`) xóa phần đã nhớ.
 
 `proportion` (cũ) vẫn dùng được — gán cả ngang và dọc cùng một giá trị nếu không ghi riêng.
 
@@ -168,11 +175,15 @@ binds {
 
 | Phím          | Tác dụng                                                      |
 | ------------- | ------------------------------------------------------------- |
-| `Mod+G`       | Đổi focus giữa app trên main và app đang chọn trên cast strip |
+| `Mod+G`       | Đưa app đang chọn trên stack lên main; nếu đang ở main thì đổi chỗ với app gần nhất trong stack |
 | `Mod+Shift+G` | Đưa app từ stack lên main song song (tối đa 2 app trên main)  |
 
 
 `Mod` mặc định là phím **Super** (Windows) khi chạy trên TTY.
+
+### Cửa sổ mới
+
+Cửa sổ mới mở lên main và nhận focus. Cửa sổ có `open-focused false`, hoặc mở khi đang fullscreen, vào stack.
 
 ### Tương tác chuột
 
