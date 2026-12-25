@@ -56,7 +56,7 @@ cp -a ~/niri-backup-YYYYMMDD/config-niri ~/.config/niri
 
 ### Yêu cầu build
 
-- Rust ≥ 1.85 (`rustup` khuyến nghị)
+- Rust ≥ 1.88 (`rustup` khuyến nghị)
 - Thư viện hệ thống giống [hướng dẫn build niri gốc](https://niri-wm.github.io/niri/Getting-Started.html#building)
 
 **Arch / CachyOS** (ví dụ):

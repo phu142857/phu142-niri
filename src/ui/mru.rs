@@ -335,7 +335,6 @@ impl Thumbnail {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render<R: NiriRenderer>(
         &self,
         mut ctx: RenderCtx<R>,
@@ -466,6 +465,9 @@ impl Thumbnail {
         // Hide title for blocked-out windows, but only after computing the title size. This way,
         // the background and the border won't have to oscillate in size between normal and
         // screencast renders, causing excessive damage.
+        //
+        // If the window is hidden (kind="hide"), it still makes sense to show its slot in the MRU,
+        // otherwise there would be a weird gap.
         let should_block_out = ctx.target.should_block_out(mapped.rules().block_out_from);
         let title_texture = title_texture.filter(|_| !should_block_out);
 
@@ -1581,7 +1583,7 @@ impl Inner {
 
         let current_id = self.wmru.current_id;
 
-        let bob_y = baba_is_float_offset(self.clock.now(), output_size.h);
+        let bob_y = baba_is_float_offset(self.clock.now_unadjusted(), output_size.h);
         let bob_y = round_logical_in_physical(scale, bob_y);
 
         let config = self.config.borrow();
@@ -1915,7 +1917,7 @@ fn make_dynamic_opened_binds(config: &Config) -> Vec<Bind> {
             Action::FocusColumnFirst => Action::MruFirst,
             Action::FocusColumnLast => Action::MruLast,
             Action::CloseWindow => Action::MruCloseCurrentWindow,
-            x @ Action::Screenshot(_, _) => x.clone(),
+            x @ Action::Screenshot(_, _, _) => x.clone(),
             _ => continue,
         };
 
