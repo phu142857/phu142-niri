@@ -1188,10 +1188,15 @@ impl<W: LayoutElement> FloatingSpace<W> {
         if save_pos {
             let frac = self.logical_to_size_frac(self.data[idx].logical_pos);
             self.tiles[idx].set_stage_manager_saved_pos(Some(frac));
+            let size = self.tiles[idx]
+                .window()
+                .expected_size()
+                .unwrap_or_else(|| self.tiles[idx].window().size());
+            self.tiles[idx].set_stage_manager_saved_size(Some(size));
         } else {
             self.tiles[idx].set_stage_manager_saved_pos(None);
+            self.tiles[idx].set_stage_manager_saved_size(None);
         }
-        self.tiles[idx].set_stage_manager_saved_size(None);
         self.tiles[idx].floating_pos = None;
         self.tiles[idx].interactive_move_offset = Point::from((0., 0.));
         self.tiles[idx].stop_move_animations();

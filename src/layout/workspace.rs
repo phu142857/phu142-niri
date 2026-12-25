@@ -898,9 +898,7 @@ impl<W: LayoutElement> Workspace<W> {
             };
             if on_stage {
                 self.floating_is_active = FloatingActive::Yes;
-                if is_stage_dialog {
-                    self.activate_window(&window_id);
-                }
+                self.activate_window(&window_id);
             } else if let Some(stage_id) = self
                 .stage_manager
                 .as_ref()
@@ -2779,7 +2777,12 @@ impl<W: LayoutElement> Workspace<W> {
             .stage_manager
             .as_ref()
             .is_some_and(|state| state.stack_visible(&config))
-            || !super::stage_manager::pointer_in_stack_area(point, self.working_area(), &config)
+            || !super::stage_manager::pointer_in_stack_area(
+                point,
+                self.view_rect(),
+                self.working_area(),
+                &config,
+            )
         {
             return false;
         }

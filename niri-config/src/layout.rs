@@ -137,6 +137,7 @@ pub struct LayoutPart {
     pub background_color: Option<Color>,
     #[knuffel(child)]
     pub fullscreen_backdrop_color: Option<Color>,
+    #[knuffel(child)]
     pub stage_manager: Option<StageManagerPart>,
 }
 
@@ -160,19 +161,27 @@ impl StackPosition {
     }
 }
 
-/// Reference resolution for stage-manager proportion values (1080p).
-pub const STAGE_MANAGER_REF_WIDTH: f64 = 1920.;
-pub const STAGE_MANAGER_REF_HEIGHT: f64 = 1080.;
-
 /// Stage Manager layout mode configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageManagerConfig {
     /// Where the cast stack strip is placed.
     pub stack_position: StackPosition,
-    /// Main stage width as a fraction of [`STAGE_MANAGER_REF_WIDTH`] (0.1–1.0).
+    /// Main stage width as a fraction of the current output's logical width (0.1–1.0).
     pub proportion_horizontal: f64,
-    /// Main stage height as a fraction of [`STAGE_MANAGER_REF_HEIGHT`] (0.1–1.0).
+    /// Main stage height as a fraction of the current output's logical height (0.1–1.0).
     pub proportion_vertical: f64,
+    /// Gap between the fixed cast strip and the main stage.
+    pub stack_main_gap: f64,
+    /// Per-edge outer-screen margins used when the cast strip touches that edge.
+    pub stack_margin_left: f64,
+    pub stack_margin_right: f64,
+    pub stack_margin_top: f64,
+    pub stack_margin_bottom: f64,
+    /// Per-edge outer-screen margins used when the main stage touches that edge.
+    pub main_margin_left: f64,
+    pub main_margin_right: f64,
+    pub main_margin_top: f64,
+    pub main_margin_bottom: f64,
     /// Maximum number of app groups visible in the cast strip (overflow goes hidden).
     pub max_cast_groups: usize,
     /// Cast thumbnail scale relative to the monitor (0.1–0.3).
@@ -201,6 +210,15 @@ impl Default for StageManagerConfig {
             stack_position: StackPosition::default(),
             proportion_horizontal: 0.7,
             proportion_vertical: 0.7,
+            stack_main_gap: 2.,
+            stack_margin_left: 4.,
+            stack_margin_right: 4.,
+            stack_margin_top: 4.,
+            stack_margin_bottom: 4.,
+            main_margin_left: 4.,
+            main_margin_right: 4.,
+            main_margin_top: 4.,
+            main_margin_bottom: 4.,
             max_cast_groups: 6,
             thumb_scale: 0.15,
             stack_by_app: false,
@@ -216,14 +234,14 @@ impl Default for StageManagerConfig {
 }
 
 impl StageManagerConfig {
-    /// Target main-stage width in logical pixels (`proportion_horizontal` × 1920).
-    pub fn target_stage_width(&self) -> f64 {
-        self.proportion_horizontal * STAGE_MANAGER_REF_WIDTH
+    /// Target main-stage width for the current output in logical pixels.
+    pub fn target_stage_width(&self, output_width: f64) -> f64 {
+        self.proportion_horizontal * output_width
     }
 
-    /// Target main-stage height in logical pixels (`proportion_vertical` × 1080).
-    pub fn target_stage_height(&self) -> f64 {
-        self.proportion_vertical * STAGE_MANAGER_REF_HEIGHT
+    /// Target main-stage height for the current output in logical pixels.
+    pub fn target_stage_height(&self, output_height: f64) -> f64 {
+        self.proportion_vertical * output_height
     }
 
     fn from_part(part: &StageManagerPart) -> Self {
@@ -239,6 +257,18 @@ impl StageManagerConfig {
             .map(|p| p.0)
             .or(shared)
             .unwrap_or(default.proportion_vertical);
+        let margin = |value: Option<FloatOrInt<0, 65535>>, fallback: f64| {
+            value.map(|n| n.0).unwrap_or(fallback)
+        };
+        let stack_main_gap = margin(part.stack_main_gap, default.stack_main_gap);
+        let stack_margin_left = margin(part.stack_margin_left, default.stack_margin_left);
+        let stack_margin_right = margin(part.stack_margin_right, default.stack_margin_right);
+        let stack_margin_top = margin(part.stack_margin_top, default.stack_margin_top);
+        let stack_margin_bottom = margin(part.stack_margin_bottom, default.stack_margin_bottom);
+        let main_margin_left = margin(part.main_margin_left, default.main_margin_left);
+        let main_margin_right = margin(part.main_margin_right, default.main_margin_right);
+        let main_margin_top = margin(part.main_margin_top, default.main_margin_top);
+        let main_margin_bottom = margin(part.main_margin_bottom, default.main_margin_bottom);
         let max_cast_groups = part
             .max_cast_groups
             .map(|n| n.0 as usize)
@@ -286,6 +316,15 @@ impl StageManagerConfig {
             stack_position,
             proportion_horizontal: proportion_horizontal.clamp(0.1, 1.0),
             proportion_vertical: proportion_vertical.clamp(0.1, 1.0),
+            stack_main_gap,
+            stack_margin_left,
+            stack_margin_right,
+            stack_margin_top,
+            stack_margin_bottom,
+            main_margin_left,
+            main_margin_right,
+            main_margin_top,
+            main_margin_bottom,
             max_cast_groups: max_cast_groups.clamp(1, 12),
             thumb_scale: thumb_scale.clamp(0.1, 0.3),
             stack_by_app,
@@ -310,6 +349,24 @@ pub struct StageManagerPart {
     pub proportion_horizontal: Option<FloatOrInt<0, 1>>,
     #[knuffel(child, unwrap(argument))]
     pub proportion_vertical: Option<FloatOrInt<0, 1>>,
+    #[knuffel(child, unwrap(argument))]
+    pub stack_main_gap: Option<FloatOrInt<0, 65535>>,
+    #[knuffel(child, unwrap(argument))]
+    pub stack_margin_left: Option<FloatOrInt<0, 65535>>,
+    #[knuffel(child, unwrap(argument))]
+    pub stack_margin_right: Option<FloatOrInt<0, 65535>>,
+    #[knuffel(child, unwrap(argument))]
+    pub stack_margin_top: Option<FloatOrInt<0, 65535>>,
+    #[knuffel(child, unwrap(argument))]
+    pub stack_margin_bottom: Option<FloatOrInt<0, 65535>>,
+    #[knuffel(child, unwrap(argument))]
+    pub main_margin_left: Option<FloatOrInt<0, 65535>>,
+    #[knuffel(child, unwrap(argument))]
+    pub main_margin_right: Option<FloatOrInt<0, 65535>>,
+    #[knuffel(child, unwrap(argument))]
+    pub main_margin_top: Option<FloatOrInt<0, 65535>>,
+    #[knuffel(child, unwrap(argument))]
+    pub main_margin_bottom: Option<FloatOrInt<0, 65535>>,
     #[knuffel(child, unwrap(argument))]
     pub max_cast_groups: Option<FloatOrInt<1, 12>>,
     #[knuffel(child, unwrap(argument))]
@@ -422,6 +479,9 @@ mod tests {
         let sm = config.layout.stage_manager.unwrap();
         assert!((sm.proportion_horizontal - 0.7).abs() < f64::EPSILON);
         assert!((sm.proportion_vertical - 0.7).abs() < f64::EPSILON);
+        assert_eq!(sm.stack_main_gap, 2.);
+        assert_eq!(sm.stack_margin_left, 4.);
+        assert_eq!(sm.main_margin_right, 4.);
         assert_eq!(sm.max_cast_groups, 6);
         assert!((sm.thumb_scale - 0.15).abs() < f64::EPSILON);
         assert!(!sm.stack_by_app);
@@ -507,7 +567,7 @@ mod tests {
         let sm = config.layout.stage_manager.unwrap();
         assert!((sm.proportion_horizontal - 1.0).abs() < f64::EPSILON);
         assert!((sm.proportion_vertical - 1.0).abs() < f64::EPSILON);
-        assert!((sm.target_stage_height() - 1080.).abs() < f64::EPSILON);
+        assert!((sm.target_stage_height(1200.) - 1200.).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -527,8 +587,41 @@ mod tests {
         let sm = config.layout.stage_manager.unwrap();
         assert!((sm.proportion_horizontal - 0.8).abs() < f64::EPSILON);
         assert!((sm.proportion_vertical - 0.6).abs() < f64::EPSILON);
-        assert!((sm.target_stage_width() - 1536.).abs() < f64::EPSILON);
-        assert!((sm.target_stage_height() - 648.).abs() < f64::EPSILON);
+        assert!((sm.target_stage_width(1600.) - 1280.).abs() < f64::EPSILON);
+        assert!((sm.target_stage_height(1000.) - 600.).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn stage_manager_margins_parse() {
+        let config = Config::parse_mem(
+            r#"
+            layout {
+                stage-manager {
+                    stack-main-gap 12
+                    stack-margin-left 4
+                    stack-margin-right 6
+                    stack-margin-top 8
+                    stack-margin-bottom 10
+                    main-margin-left 14
+                    main-margin-right 16
+                    main-margin-top 18
+                    main-margin-bottom 20
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        let sm = config.layout.stage_manager.unwrap();
+        assert_eq!(sm.stack_main_gap, 12.);
+        assert_eq!(sm.stack_margin_left, 4.);
+        assert_eq!(sm.stack_margin_right, 6.);
+        assert_eq!(sm.stack_margin_top, 8.);
+        assert_eq!(sm.stack_margin_bottom, 10.);
+        assert_eq!(sm.main_margin_left, 14.);
+        assert_eq!(sm.main_margin_right, 16.);
+        assert_eq!(sm.main_margin_top, 18.);
+        assert_eq!(sm.main_margin_bottom, 20.);
     }
 
     #[test]

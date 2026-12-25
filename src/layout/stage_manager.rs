@@ -443,6 +443,12 @@ impl<W: LayoutElement> StageManagerState<W> {
             if let Some(active) = &mut self.active_group {
                 active.bring_to_front(&id);
             }
+            // A stage window reaches this branch when an interactive move removes and reinserts
+            // its tile. Persist the drop location and live size before layout is applied again.
+            workspace.floating.mark_user_position(&id);
+            if let Some(size) = workspace.floating.stage_window_size(&id) {
+                workspace.floating.set_stage_manager_saved_size(&id, size);
+            }
             return;
         }
 
@@ -451,11 +457,13 @@ impl<W: LayoutElement> StageManagerState<W> {
             return;
         }
 
-        let key = workspace.window_stack_group_key(&id);
+        // A newly opened top-level window becomes the sole Main immediately. The previous Main
+        // is parked in the cast strip with its geometry saved, matching normal app-launch focus
+        // behavior instead of making the user promote the new window manually.
         self.new_cast_windows.retain(|w| w != &id);
-        self.new_cast_windows.push(id.clone());
-        self.insert_into_cast(workspace, id, key);
-        self.enforce_cast_limit(max_cast);
+        self.set_stage_single(workspace, id, max_cast);
+        self.clear_auto_use_as_main_timer();
+        self.clear_pointer_hover();
     }
 
     pub fn on_window_removed(
@@ -1025,63 +1033,142 @@ struct StageAreas {
     stage_area: Rectangle<f64, Logical>,
 }
 
-fn compute_areas(working_area: Rectangle<f64, Logical>, config: &StageManagerConfig) -> StageAreas {
-    let loc = working_area.loc;
-    let w = working_area.size.w;
-    let h = working_area.size.h;
-    let pad = STAGE_EDGE_PADDING;
+fn inset_area(
+    area: Rectangle<f64, Logical>,
+    left: f64,
+    right: f64,
+    top: f64,
+    bottom: f64,
+) -> Rectangle<f64, Logical> {
+    let left = left.max(0.).min((area.size.w - 1.).max(0.));
+    let right = right.max(0.).min((area.size.w - left - 1.).max(0.));
+    let top = top.max(0.).min((area.size.h - 1.).max(0.));
+    let bottom = bottom.max(0.).min((area.size.h - top - 1.).max(0.));
+
+    Rectangle::new(
+        Point::from((area.loc.x + left, area.loc.y + top)),
+        Size::from((area.size.w - left - right, area.size.h - top - bottom)),
+    )
+}
+
+fn compute_areas(
+    view_rect: Rectangle<f64, Logical>,
+    working_area: Rectangle<f64, Logical>,
+    config: &StageManagerConfig,
+) -> StageAreas {
+    // Margins describe only the outer edge touched by each region. The shared edge is controlled
+    // exclusively by stack-main-gap, so a 4 px outer margin plus a 2 px gap stays a 2 px gap.
+    let (left, right, top, bottom) = match config.stack_position {
+        StackPosition::Left => (
+            config.stack_margin_left,
+            config.main_margin_right,
+            config.stack_margin_top.max(config.main_margin_top),
+            config.stack_margin_bottom.max(config.main_margin_bottom),
+        ),
+        StackPosition::Right => (
+            config.main_margin_left,
+            config.stack_margin_right,
+            config.stack_margin_top.max(config.main_margin_top),
+            config.stack_margin_bottom.max(config.main_margin_bottom),
+        ),
+        StackPosition::Top => (
+            config.stack_margin_left.max(config.main_margin_left),
+            config.stack_margin_right.max(config.main_margin_right),
+            config.stack_margin_top,
+            config.main_margin_bottom,
+        ),
+        StackPosition::Bottom => (
+            config.stack_margin_left.max(config.main_margin_left),
+            config.stack_margin_right.max(config.main_margin_right),
+            config.main_margin_top,
+            config.stack_margin_bottom,
+        ),
+    };
+    let outer = inset_area(working_area, left, right, top, bottom);
 
     match config.stack_position {
         StackPosition::Left => {
-            let stage_w = (config.target_stage_width() - pad)
-                .min(w - pad * 2.)
+            let frame_h = config
+                .target_stage_height(view_rect.size.h)
+                .min(outer.size.h)
                 .max(1.);
-            let stack_w = w - stage_w - pad;
+            let frame_y = outer.loc.y + (outer.size.h - frame_h) / 2.;
+            let gap = config.stack_main_gap.min((outer.size.w - 2.).max(0.));
+            let usable = (outer.size.w - gap).max(2.);
+            let stage_w = (usable * config.proportion_horizontal).clamp(1., usable - 1.);
+            let stack_w = usable - stage_w;
             StageAreas {
-                stack_area: Rectangle::new(loc, Size::from((stack_w, h))),
+                stack_area: Rectangle::new(
+                    Point::from((outer.loc.x, frame_y)),
+                    Size::from((stack_w, frame_h)),
+                ),
                 stage_area: Rectangle::new(
-                    Point::from((loc.x + stack_w, loc.y)),
-                    Size::from((w - stack_w - pad, h)),
+                    Point::from((outer.loc.x + stack_w + gap, frame_y)),
+                    Size::from((stage_w, frame_h)),
                 ),
             }
         }
         StackPosition::Right => {
-            let stage_w = (config.target_stage_width() - pad)
-                .min(w - pad * 2.)
+            let frame_h = config
+                .target_stage_height(view_rect.size.h)
+                .min(outer.size.h)
                 .max(1.);
-            let stack_w = w - stage_w - pad;
+            let frame_y = outer.loc.y + (outer.size.h - frame_h) / 2.;
+            let gap = config.stack_main_gap.min((outer.size.w - 2.).max(0.));
+            let usable = (outer.size.w - gap).max(2.);
+            let stage_w = (usable * config.proportion_horizontal).clamp(1., usable - 1.);
+            let stack_w = usable - stage_w;
             StageAreas {
                 stack_area: Rectangle::new(
-                    Point::from((loc.x + w - stack_w, loc.y)),
-                    Size::from((stack_w, h)),
+                    Point::from((outer.loc.x + stage_w + gap, frame_y)),
+                    Size::from((stack_w, frame_h)),
                 ),
-                stage_area: Rectangle::new(loc, Size::from((w - stack_w - pad, h))),
+                stage_area: Rectangle::new(
+                    Point::from((outer.loc.x, frame_y)),
+                    Size::from((stage_w, frame_h)),
+                ),
             }
         }
         StackPosition::Top => {
-            let stage_h = (config.target_stage_height() - pad)
-                .min(h - pad * 2.)
+            let frame_w = config
+                .target_stage_width(view_rect.size.w)
+                .min(outer.size.w)
                 .max(1.);
-            let stack_h = h - stage_h - pad;
+            let frame_x = outer.loc.x + (outer.size.w - frame_w) / 2.;
+            let gap = config.stack_main_gap.min((outer.size.h - 2.).max(0.));
+            let usable = (outer.size.h - gap).max(2.);
+            let stage_h = (usable * config.proportion_vertical).clamp(1., usable - 1.);
+            let stack_h = usable - stage_h;
             StageAreas {
-                stack_area: Rectangle::new(loc, Size::from((w, stack_h))),
+                stack_area: Rectangle::new(
+                    Point::from((frame_x, outer.loc.y)),
+                    Size::from((frame_w, stack_h)),
+                ),
                 stage_area: Rectangle::new(
-                    Point::from((loc.x, loc.y + stack_h)),
-                    Size::from((w, h - stack_h - pad)),
+                    Point::from((frame_x, outer.loc.y + stack_h + gap)),
+                    Size::from((frame_w, stage_h)),
                 ),
             }
         }
         StackPosition::Bottom => {
-            let stage_h = (config.target_stage_height() - pad)
-                .min(h - pad * 2.)
+            let frame_w = config
+                .target_stage_width(view_rect.size.w)
+                .min(outer.size.w)
                 .max(1.);
-            let stack_h = h - stage_h - pad;
+            let frame_x = outer.loc.x + (outer.size.w - frame_w) / 2.;
+            let gap = config.stack_main_gap.min((outer.size.h - 2.).max(0.));
+            let usable = (outer.size.h - gap).max(2.);
+            let stage_h = (usable * config.proportion_vertical).clamp(1., usable - 1.);
+            let stack_h = usable - stage_h;
             StageAreas {
                 stack_area: Rectangle::new(
-                    Point::from((loc.x, loc.y + h - stack_h)),
-                    Size::from((w, stack_h)),
+                    Point::from((frame_x, outer.loc.y + stage_h + gap)),
+                    Size::from((frame_w, stack_h)),
                 ),
-                stage_area: Rectangle::new(loc, Size::from((w, h - stack_h - pad))),
+                stage_area: Rectangle::new(
+                    Point::from((frame_x, outer.loc.y)),
+                    Size::from((frame_w, stage_h)),
+                ),
             }
         }
     }
@@ -1134,17 +1221,8 @@ pub fn try_focus_neighbor<W: LayoutElement>(
     }
 
     if state.is_stage_window(active) {
-        let toward_stack = matches!(
-            (config.stack_position, direction),
-            (StackPosition::Left, FocusDirection::Left)
-                | (StackPosition::Right, FocusDirection::Right)
-                | (StackPosition::Top, FocusDirection::Up)
-                | (StackPosition::Bottom, FocusDirection::Down)
-        );
-        if toward_stack {
-            return cast_stack_window_ids(state).into_iter().next();
-        }
-
+        // A parallel main stage is one focus group. Always try the other main window before
+        // crossing the stage boundary into the cast strip, even when moving toward that edge.
         let allowed = state.active_windows();
         let distance = match direction {
             FocusDirection::Up => {
@@ -1160,9 +1238,23 @@ pub fn try_focus_neighbor<W: LayoutElement>(
                 |focus: Point<f64, Logical>, other: Point<f64, Logical>| other.x - focus.x
             }
         };
-        return workspace
+        if let Some(neighbor) = workspace
             .floating
-            .find_directional_among(active, &allowed, distance);
+            .find_directional_among(active, &allowed, distance)
+        {
+            return Some(neighbor);
+        }
+
+        let toward_stack = matches!(
+            (config.stack_position, direction),
+            (StackPosition::Left, FocusDirection::Left)
+                | (StackPosition::Right, FocusDirection::Right)
+                | (StackPosition::Top, FocusDirection::Up)
+                | (StackPosition::Bottom, FocusDirection::Down)
+        );
+        if toward_stack {
+            return cast_stack_window_ids(state).into_iter().next();
+        }
     }
 
     None
@@ -1213,20 +1305,22 @@ fn pointer_in_edge_reveal_zone(
 
 pub fn pointer_in_stack_area(
     point: Point<f64, Logical>,
+    view_rect: Rectangle<f64, Logical>,
     working_area: Rectangle<f64, Logical>,
     config: &StageManagerConfig,
 ) -> bool {
-    compute_areas(working_area, config)
+    compute_areas(view_rect, working_area, config)
         .stack_area
         .contains(point)
 }
 
 pub fn pointer_in_stage_area(
     point: Point<f64, Logical>,
+    view_rect: Rectangle<f64, Logical>,
     working_area: Rectangle<f64, Logical>,
     config: &StageManagerConfig,
 ) -> bool {
-    compute_areas(working_area, config)
+    compute_areas(view_rect, working_area, config)
         .stage_area
         .contains(point)
 }
@@ -1257,11 +1351,13 @@ pub fn strip_drag_end<W: LayoutElement>(
     pointer: Point<f64, Logical>,
 ) -> bool {
     let working_area = workspace.working_area();
+    let view_rect = workspace.view_rect();
 
-    let changed = if pointer_in_stage_area(pointer, working_area, config) {
+    let changed = if pointer_in_stage_area(pointer, view_rect, working_area, config) {
         workspace.stage_manager_save_active_sizes();
         state.on_window_dragged_to_stage(workspace, window.clone(), config.max_cast_groups)
-    } else if pointer_in_stack_area(pointer, working_area, config) && state.is_stage_window(window)
+    } else if pointer_in_stack_area(pointer, view_rect, working_area, config)
+        && state.is_stage_window(window)
     {
         workspace.stage_manager_save_active_sizes();
         state.on_window_dragged_to_cast(workspace, window.clone(), config.max_cast_groups)
@@ -1294,7 +1390,7 @@ pub fn scroll_cast<W: LayoutElement>(
     }
 
     let working_area = workspace.working_area();
-    let areas = compute_areas(working_area, config);
+    let areas = compute_areas(workspace.view_rect(), working_area, config);
     let slot_gap = workspace.options.layout.gaps;
     let content_extent = cast_content_extent(
         &state.cast_group_layouts,
@@ -1360,7 +1456,7 @@ pub fn pointer_motion<W: LayoutElement>(
         }
 
         state.stack_reveal_since = None;
-        if pointer_in_stack_area(point, working_area, config) {
+        if pointer_in_stack_area(point, workspace.view_rect(), working_area, config) {
             auto_hide_changed = state.stack_dismiss_since.take().is_some();
         } else if state.stack_dismiss_since.is_none() {
             state.stack_dismiss_since = Some(now);
@@ -1368,7 +1464,7 @@ pub fn pointer_motion<W: LayoutElement>(
         }
     }
 
-    let hovered = if pointer_in_stack_area(point, working_area, config) {
+    let hovered = if pointer_in_stack_area(point, workspace.view_rect(), working_area, config) {
         hit_test_cast_groups(point, &state.cast_group_layouts)
     } else {
         None
@@ -1653,16 +1749,16 @@ fn scroll_stack_to_focused_cast<W: LayoutElement>(
 }
 
 fn cast_thumb_size(
-    working_area: Rectangle<f64, Logical>,
+    view_rect: Rectangle<f64, Logical>,
     areas: StageAreas,
     config: &StageManagerConfig,
 ) -> (i32, i32) {
     if config.stack_position.is_vertical() {
         let thumb_width = (areas.stack_area.size.w - STACK_INSET * 2.).round().max(1.) as i32;
-        let thumb_height = (working_area.size.h * config.thumb_scale).round().max(1.) as i32;
+        let thumb_height = (view_rect.size.h * config.thumb_scale).round().max(1.) as i32;
         (thumb_width, thumb_height)
     } else {
-        let thumb_width = (working_area.size.w * config.thumb_scale).round().max(1.) as i32;
+        let thumb_width = (view_rect.size.w * config.thumb_scale).round().max(1.) as i32;
         let thumb_height = (areas.stack_area.size.h - STACK_INSET * 2.).round().max(1.) as i32;
         (thumb_width, thumb_height)
     }
@@ -1676,10 +1772,11 @@ fn apply_geometry<W: LayoutElement>(
     state.prune_absent_windows(workspace, config.max_cast_groups);
 
     let working_area = workspace.working_area();
+    let view_rect = workspace.view_rect();
     let stack_visible = state.stack_visible(config);
     let stage_area = if stack_visible {
-        let areas = compute_areas(working_area, config);
-        let (thumb_width, thumb_height) = cast_thumb_size(working_area, areas, config);
+        let areas = compute_areas(view_rect, working_area, config);
+        let (thumb_width, thumb_height) = cast_thumb_size(view_rect, areas, config);
         scroll_stack_to_focused_cast(workspace, config, state, areas, thumb_width, thumb_height);
         state.cast_group_layouts =
             apply_cast_strip(workspace, config, areas, thumb_width, thumb_height, state);
@@ -1689,7 +1786,14 @@ fn apply_geometry<W: LayoutElement>(
         working_area
     };
 
-    apply_stage_geometry(workspace, config, stage_area, state, stack_visible);
+    apply_stage_geometry(
+        workspace,
+        config,
+        stage_area,
+        view_rect.size,
+        state,
+        stack_visible,
+    );
 
     if let Some(active) = workspace.active_window().map(|w| w.id().clone()) {
         if state.is_cast_window(&active) {
@@ -1921,10 +2025,11 @@ fn raise_stage_group_z_order<W: LayoutElement>(
 
 fn apply_stage_geometry<W: LayoutElement>(
     workspace: &mut Workspace<W>,
-    config: &StageManagerConfig,
+    _config: &StageManagerConfig,
     stage_area: Rectangle<f64, Logical>,
+    _output_size: Size<f64, Logical>,
     state: &StageManagerState<W>,
-    stack_visible: bool,
+    _stack_visible: bool,
 ) {
     let Some(group) = &state.active_group else {
         return;
@@ -1941,20 +2046,10 @@ fn apply_stage_geometry<W: LayoutElement>(
         return;
     }
 
-    let pad = STAGE_EDGE_PADDING;
     let gap = workspace.options.layout.gaps;
     let total_gap = gap * (n.saturating_sub(1)) as f64;
-    let stage_left = stage_area.loc.x;
     let stage_inner_width = stage_area.size.w.max(1.);
-    let stage_inner_height = stage_area.size.h;
-    let vertical_stack = config.stack_position.is_vertical();
-    let stage_height_default = (config.target_stage_height() - pad).max(1.);
-    let stage_width_default = (config.target_stage_width() - pad).max(1.);
-    let cross_dim_default = if vertical_stack {
-        stage_height_default
-    } else {
-        stage_width_default
-    };
+    let stage_inner_height = stage_area.size.h.max(1.);
 
     for id in &group.windows {
         move_to_floating(workspace, id);
@@ -1965,103 +2060,44 @@ fn apply_stage_geometry<W: LayoutElement>(
             continue;
         }
 
-        if n > 1 {
-            let (main_span, cross_span, main_offset) =
-                if !stack_visible && config.auto_hide_center_main {
-                    let main_span = stage_width_default.min(stage_inner_width);
-                    (
-                        main_span,
-                        stage_height_default.min(stage_inner_height),
-                        (stage_inner_width - main_span) / 2.,
-                    )
-                } else if vertical_stack {
-                    (stage_inner_width, stage_height_default, 0.)
-                } else {
-                    (
-                        stage_width_default,
-                        stage_height_default,
-                        (stage_inner_width - stage_width_default) / 2.,
-                    )
-                };
-            let slot_width = (main_span - total_gap) / n as f64;
-            let main_left = stage_left + main_offset;
-            let window_width = if i + 1 == n {
-                (main_left + main_span - (main_left + i as f64 * (slot_width + gap))).max(1.)
-            } else {
-                slot_width
-            };
-            let size = Size::from((
-                window_width.round().max(1.) as i32,
-                cross_span.round().max(1.) as i32,
-            ));
-            let x = main_left + i as f64 * (slot_width + gap);
-            let y = stage_area.loc.y + (stage_inner_height - f64::from(size.h)) / 2.;
-            set_stage_window_geometry(workspace, id, size, Point::from((x, y)));
-            continue;
-        }
+        // App geometry is state inside the Main region, never an input to the Main/Stage split.
+        // Preserve the live/saved app size and clamp it only when it exceeds the fixed region.
+        // A fresh app has no Stage Manager size yet. Use the Main-region default rather than the
+        // client's transient pre-map size; after the first user resize, saved_size preserves it.
+        let saved_size = workspace.floating.stage_manager_saved_size(id);
+        let size = resolve_stage_window_size(saved_size, stage_inner_width, stage_inner_height);
 
-        if !stack_visible && config.auto_hide_center_main {
-            let avail_w = (config.target_stage_width() - pad)
-                .min(stage_inner_width)
-                .max(1.);
-            let avail_h = (config.target_stage_height() - pad)
-                .min(stage_inner_height)
-                .max(1.);
-            let saved = workspace.floating.stage_manager_saved_size(id);
-            let size = resolve_stage_window_size(saved, avail_w, avail_h);
-            let x = stage_area.loc.x + (stage_inner_width - f64::from(size.w)) / 2.;
-            let y = stage_area.loc.y + (stage_inner_height - f64::from(size.h)) / 2.;
-            set_stage_window_geometry(workspace, id, size, Point::from((x, y)));
-            continue;
-        }
-
-        let slot_width = (stage_inner_width - total_gap) / n as f64;
-        let stage_right = stage_area.loc.x + stage_area.size.w;
-        let window_width = if i + 1 == n {
-            (stage_right - (stage_left + i as f64 * (slot_width + gap))).max(1.)
-        } else {
-            slot_width
-        };
-
-        let (avail_w, avail_h) = if vertical_stack {
-            (window_width, cross_dim_default)
-        } else {
-            (cross_dim_default, stage_inner_height)
-        };
-
-        let saved = workspace.floating.stage_manager_saved_size(id);
-        let mut size = resolve_stage_window_size(saved, avail_w, avail_h);
-        if saved.is_none() {
-            if vertical_stack {
-                size.w = window_width.round().max(1.) as i32;
-                size.h = cross_dim_default.round().max(1.) as i32;
-            } else {
-                size.w = cross_dim_default.round().max(1.) as i32;
-                size.h = stage_inner_height.round().max(1.) as i32;
-            }
-        }
-
-        if workspace.floating.has_user_position(id) {
-            continue;
-        }
-
-        let pos = if let Some(frac) = workspace.floating.stage_manager_saved_pos(id) {
-            workspace.floating.scale_by_working_area(frac)
-        } else {
-            let x = if vertical_stack {
-                stage_left + i as f64 * (slot_width + gap)
-            } else {
-                stage_left + i as f64 * (slot_width + gap) + (slot_width - f64::from(size.w)) / 2.
-            };
-            let y = stage_area.loc.y + (stage_inner_height - f64::from(size.h)) / 2.;
-            Point::from((x, y))
-        };
+        let slot_width = ((stage_inner_width - total_gap).max(1.) / n as f64).max(1.);
+        let slot_x = stage_area.loc.x + i as f64 * (slot_width + gap);
+        let default_pos = Point::from((
+            slot_x + (slot_width - f64::from(size.w)).max(0.) / 2.,
+            stage_area.loc.y + (stage_inner_height - f64::from(size.h)) / 2.,
+        ));
+        let requested_pos = workspace
+            .floating
+            .stage_manager_saved_pos(id)
+            .map(|pos| workspace.floating.scale_by_working_area(pos))
+            .unwrap_or(default_pos);
+        let pos = clamp_window_to_area(requested_pos, size, stage_area);
         set_stage_window_geometry(workspace, id, size, pos);
     }
 
     // Parent geometry must be final before positioning overlays. The vector is insertion-ordered,
     // so nested dialogs are centered after their own parent dialog.
     center_dialog_overlays(workspace, state);
+}
+
+fn clamp_window_to_area(
+    pos: Point<f64, Logical>,
+    size: Size<i32, Logical>,
+    area: Rectangle<f64, Logical>,
+) -> Point<f64, Logical> {
+    let max_x = area.loc.x + (area.size.w - f64::from(size.w)).max(0.);
+    let max_y = area.loc.y + (area.size.h - f64::from(size.h)).max(0.);
+    Point::from((
+        pos.x.clamp(area.loc.x, max_x),
+        pos.y.clamp(area.loc.y, max_y),
+    ))
 }
 
 pub(super) fn center_dialog_overlays<W: LayoutElement>(
@@ -2096,6 +2132,96 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vertical_regions_share_one_frame_and_exact_gap() {
+        let view_rect = Rectangle::new(Point::from((0., 0.)), Size::from((1920., 1080.)));
+        let working_area = Rectangle::new(Point::from((0., 36.)), Size::from((1920., 1043.)));
+        let config = StageManagerConfig {
+            stack_position: StackPosition::Left,
+            proportion_horizontal: 0.85,
+            proportion_vertical: 0.8,
+            ..Default::default()
+        };
+
+        let areas = compute_areas(view_rect, working_area, &config);
+        let outer_width = working_area.size.w - 8.;
+        let usable_width = outer_width - 2.;
+        let expected_height = view_rect.size.h * 0.8;
+        let expected_y =
+            working_area.loc.y + 4. + (working_area.size.h - 8. - expected_height) / 2.;
+
+        assert_eq!(areas.stack_area.loc.y, expected_y);
+        assert_eq!(areas.stage_area.loc.y, expected_y);
+        assert_eq!(areas.stack_area.size.h, expected_height);
+        assert_eq!(areas.stage_area.size.h, expected_height);
+        assert_eq!(areas.stage_area.size.w, usable_width * 0.85);
+        assert_eq!(
+            areas.stage_area.loc.x - (areas.stack_area.loc.x + areas.stack_area.size.w),
+            2.
+        );
+    }
+
+    #[test]
+    fn vertical_stack_alignment_is_symmetric_on_the_right() {
+        let view_rect = Rectangle::new(Point::from((10., 0.)), Size::from((1600., 1000.)));
+        let working_area = Rectangle::new(Point::from((10., 20.)), Size::from((1600., 900.)));
+        let config = StageManagerConfig {
+            stack_position: StackPosition::Right,
+            proportion_vertical: 0.7,
+            ..Default::default()
+        };
+
+        let areas = compute_areas(view_rect, working_area, &config);
+        let expected_height = config.target_stage_height(view_rect.size.h);
+        let expected_y =
+            working_area.loc.y + 4. + (working_area.size.h - 8. - expected_height) / 2.;
+
+        assert!((areas.stage_area.loc.y - expected_y).abs() < f64::EPSILON);
+        assert!((areas.stage_area.size.h - expected_height).abs() < f64::EPSILON);
+        assert_eq!(areas.stack_area.loc.y, areas.stage_area.loc.y);
+        assert_eq!(areas.stack_area.size.h, areas.stage_area.size.h);
+        assert_eq!(areas.stack_area.loc.x + areas.stack_area.size.w, 1606.);
+        assert_eq!(
+            areas.stack_area.loc.x - (areas.stage_area.loc.x + areas.stage_area.size.w),
+            2.
+        );
+    }
+
+    #[test]
+    fn stage_manager_uses_margins_only_at_outer_edges() {
+        let view_rect = Rectangle::from_size(Size::from((1000., 800.)));
+        let working_area = view_rect;
+        let config = StageManagerConfig {
+            stack_position: StackPosition::Left,
+            proportion_horizontal: 0.8,
+            proportion_vertical: 1.,
+            stack_main_gap: 10.,
+            stack_margin_left: 3.,
+            stack_margin_right: 5.,
+            stack_margin_top: 7.,
+            stack_margin_bottom: 11.,
+            main_margin_left: 13.,
+            main_margin_right: 17.,
+            main_margin_top: 19.,
+            main_margin_bottom: 23.,
+            ..Default::default()
+        };
+
+        let areas = compute_areas(view_rect, working_area, &config);
+        assert_eq!(
+            areas.stack_area,
+            Rectangle::new(Point::from((3., 19.)), Size::from((194., 758.)))
+        );
+        assert_eq!(
+            areas.stage_area,
+            Rectangle::new(Point::from((207., 19.)), Size::from((776., 758.)))
+        );
+        assert_eq!(
+            areas.stage_area.loc.x - (areas.stack_area.loc.x + areas.stack_area.size.w),
+            10.
+        );
+    }
+
+    #[test]
     fn resolve_stage_window_size_keeps_saved_width() {
         let saved = Size::from((1200, 800));
         let size = resolve_stage_window_size(Some(saved), 1800., 1080.);
@@ -2116,6 +2242,16 @@ mod tests {
         assert_eq!(size.w, 1200);
         assert_eq!(size.h, 900);
     }
+
+    #[test]
+    fn app_geometry_is_clamped_inside_main_region() {
+        let area = Rectangle::new(Point::from((100., 50.)), Size::from((800., 600.)));
+        let size = Size::from((300, 200));
+        assert_eq!(
+            clamp_window_to_area(Point::from((-50., 700.)), size, area),
+            Point::from((100., 450.))
+        );
+    }
 }
 
 fn set_stage_window_geometry<W: LayoutElement>(
@@ -2127,7 +2263,6 @@ fn set_stage_window_geometry<W: LayoutElement>(
     workspace
         .floating
         .snapshot_stage_manager_initial_if_needed(id, size, pos);
-    workspace.floating.clear_user_position(id);
     workspace.floating.clear_stage_manager_thumb(id);
     workspace
         .floating
@@ -2136,4 +2271,7 @@ fn set_stage_window_geometry<W: LayoutElement>(
         .floating
         .set_window_height(Some(id), SizeChange::SetFixed(size.h), false);
     workspace.floating.set_tile_position(id, pos);
+    // Keep the floating position authoritative. Clearing it on every layout pass made keyboard
+    // moves and pointer drops snap back to the default position.
+    workspace.floating.mark_user_position(id);
 }
