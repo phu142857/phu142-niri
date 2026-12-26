@@ -85,6 +85,7 @@ pub struct Config {
     pub overview: Overview,
     pub viewport_zoom: ViewportZoom,
     pub keyboard_pointer: KeyboardPointer,
+    pub pointer_hints: PointerHints,
     pub environment: Environment,
     pub xwayland_satellite: XwaylandSatellite,
     pub window_rules: Vec<WindowRule>,
@@ -208,6 +209,7 @@ where
                 "overview" => m_merge!(overview),
                 "viewport-zoom" => m_merge!(viewport_zoom),
                 "keyboard-pointer" => m_merge!(keyboard_pointer),
+                "pointer-hints" => m_merge!(pointer_hints),
                 "xwayland-satellite" => m_merge!(xwayland_satellite),
                 "switch-events" => m_merge!(switch_events),
                 "debug" => m_merge!(debug),
@@ -2258,6 +2260,22 @@ mod tests {
                 max_speed: 1200.0,
                 acceleration: 1400.0,
                 scroll_speed: 400.0,
+            },
+            pointer_hints: PointerHints {
+                symbols: "asdfghjklqwertyuiopzxcvbnm",
+                active_color: None,
+                background_color: Color {
+                    r: 0.0627451,
+                    g: 0.078431375,
+                    b: 0.08627451,
+                    a: 0.6,
+                },
+                text_color: Color {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 1.0,
+                },
             },
             environment: Environment(
                 [

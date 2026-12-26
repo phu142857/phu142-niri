@@ -287,7 +287,7 @@ impl<W: LayoutElement> Tile<W> {
 
     /// Visible part of the thumbnail, unless all of it is visible. A dragged thumbnail leaves the
     /// strip, so it isn't clipped.
-    fn stage_manager_thumb_clip(&self) -> Option<Rectangle<f64, Logical>> {
+    pub fn stage_manager_thumb_clip(&self) -> Option<Rectangle<f64, Logical>> {
         self.stage_manager_thumb_clip
             .filter(|_| self.interactive_move_offset == Point::from((0., 0.)))
     }

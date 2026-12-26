@@ -196,6 +196,38 @@ Config reload live: sửa `config.kdl` và lưu — niri tự nạp lại (trừ
 
 ---
 
+## Nhãn để click bằng bàn phím
+
+`Mod+Alt+Space` đặt một nhãn lên mọi thứ trông bấm được trên màn hình đang focus: nút, icon, link, ô nhập, thumbnail của Stage Manager. Gõ nhãn để click.
+
+```kdl
+binds {
+    Mod+Alt+Space repeat=false { toggle-pointer-hints; }
+}
+```
+
+| Phím | Tác dụng |
+| ---- | -------- |
+| Chữ trên nhãn | Click trái. Giữ `Shift` để click phải |
+| `Tab` rồi gõ nhãn | Chỉ đưa chuột tới đó và bật con trỏ bàn phím (`toggle-keyboard-pointer`) để kéo hoặc cuộn |
+| `Backspace` | Xóa chữ vừa gõ |
+| `Esc`, hoặc phím mở | Đóng |
+
+Mục tiêu được đoán từ hình ảnh trên màn hình nên có thể sót một vài nút. Cách nhận diện dựa theo [wl-kbptr](https://github.com/moverest/wl-kbptr), không cần OpenCV.
+
+Nền nhãn dùng blur của niri, theo block `blur { }` chung. Các tuỳ chọn, tất cả đều có thể bỏ qua:
+
+```kdl
+pointer-hints {
+    symbols "asdfghjklqwertyuiopzxcvbnm" // chữ dùng làm nhãn, dễ gõ trước
+    active-color "#accdc5"               // viền; mặc định theo màu border của layout (DMS)
+    background-color "#10141699"
+    text-color "#ffffff"
+}
+```
+
+---
+
 ## Gỡ / quay lại niri gốc
 
 1. Khôi phục binary từ thư mục backup (mục [Backup](#backup-trước-khi-cài)).

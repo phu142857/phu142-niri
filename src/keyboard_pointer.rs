@@ -282,7 +282,7 @@ impl State {
         self.niri.queue_redraw_all();
     }
 
-    fn keyboard_pointer_click(&mut self, button: u32) {
+    pub(crate) fn keyboard_pointer_click(&mut self, button: u32) {
         self.keyboard_pointer_focus_under();
         let pointer = self.niri.seat.get_pointer().unwrap();
         let serial = SERIAL_COUNTER.next_serial();

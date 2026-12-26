@@ -313,6 +313,61 @@ impl MergeWith<ViewportZoomPart> for ViewportZoom {
     }
 }
 
+/// Labels for clicking things from the keyboard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointerHints {
+    /// Characters used in labels, the most convenient ones first.
+    pub symbols: String,
+    /// Color of label borders. Defaults to the active border color of the layout.
+    pub active_color: Option<Color>,
+    pub background_color: Color,
+    pub text_color: Color,
+}
+
+impl Default for PointerHints {
+    fn default() -> Self {
+        Self {
+            symbols: String::from("asdfghjklqwertyuiopzxcvbnm"),
+            active_color: None,
+            background_color: Color::from_rgba8_unpremul(16, 20, 22, 153),
+            text_color: Color::from_rgba8_unpremul(255, 255, 255, 255),
+        }
+    }
+}
+
+#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
+pub struct PointerHintsPart {
+    #[knuffel(child, unwrap(argument))]
+    pub symbols: Option<String>,
+    #[knuffel(child)]
+    pub active_color: Option<Color>,
+    #[knuffel(child)]
+    pub background_color: Option<Color>,
+    #[knuffel(child)]
+    pub text_color: Option<Color>,
+}
+
+impl MergeWith<PointerHintsPart> for PointerHints {
+    fn merge_with(&mut self, part: &PointerHintsPart) {
+        if let Some(symbols) = &part.symbols {
+            // Labels are typed without modifiers, and every character must be unique.
+            let mut unique = String::new();
+            for c in symbols.chars().flat_map(char::to_lowercase) {
+                if !c.is_whitespace() && !unique.contains(c) {
+                    unique.push(c);
+                }
+            }
+            if unique.chars().count() >= 2 {
+                self.symbols = unique;
+            } else {
+                warn!("pointer-hints symbols must have at least 2 different characters");
+            }
+        }
+        merge_clone_opt!((self, part), active_color);
+        merge_clone!((self, part), background_color, text_color);
+    }
+}
+
 #[derive(knuffel::Decode, Debug, Default, Clone, PartialEq, Eq)]
 pub struct Environment(#[knuffel(children)] pub Vec<EnvironmentVariable>);
 

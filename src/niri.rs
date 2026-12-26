@@ -189,6 +189,7 @@ use crate::ui::config_error_notification::ConfigErrorNotification;
 use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
 use crate::ui::hotkey_overlay::HotkeyOverlay;
 use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
+use crate::ui::pointer_hints::{PointerHints, PointerHintsRenderElement};
 use crate::ui::screen_transition::{self, ScreenTransition};
 use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
 use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
@@ -502,6 +503,7 @@ pub struct Niri {
     pub test_action_count: usize,
     pub keyboard_pointer: KeyboardPointerState,
     pub keyboard_pointer_timer: Option<RegistrationToken>,
+    pub pointer_hints: PointerHints,
 }
 
 smithay::delegate_dispatch2!(State);
@@ -3251,6 +3253,7 @@ impl Niri {
             test_action_count: 0,
             keyboard_pointer: KeyboardPointerState::default(),
             keyboard_pointer_timer: None,
+            pointer_hints: PointerHints::new(),
         };
 
         niri.reset_pointer_inactivity_timer();
@@ -5177,6 +5180,11 @@ impl Niri {
         // Next, the config error notification too.
         if let Some(element) = self.config_error_notification.render(ctx.renderer, output) {
             push(element.into());
+        }
+
+        if !self.is_locked() {
+            self.pointer_hints
+                .render(ctx.as_gles(), output, &mut |elem| push(elem.into()));
         }
 
         // If the session is locked, draw the lock surface.
@@ -7652,6 +7660,8 @@ impl Niri {
     }
 
     pub fn lock(&mut self, confirmation: SessionLocker) {
+        self.pointer_hints.close();
+
         // Check if another client is in the process of locking.
         if matches!(self.lock_state, LockState::WaitingForSurfaces { .. }) {
             // If the client is dead, this will refuse a new one, but that's fine since this state
@@ -8478,6 +8488,7 @@ niri_render_elements! {
         ScreenshotUi = ScreenshotUiRenderElement,
         WindowMruUi = WindowMruUiRenderElement<R>,
         ExitConfirmDialog = ExitConfirmDialogRenderElement,
+        PointerHints = PointerHintsRenderElement,
         Texture = PrimaryGpuTextureRenderElement,
         // Used for the CPU-rendered panels.
         RelocatedMemoryBuffer = RelocateRenderElement<MemoryRenderBufferRenderElement<R>>,

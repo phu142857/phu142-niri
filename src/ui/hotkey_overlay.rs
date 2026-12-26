@@ -537,6 +537,7 @@ fn action_name(action: &Action) -> String {
             String::from("Switch Focus Between Floating and Tiling")
         }
         Action::ToggleOverview => String::from("Open the Overview"),
+        Action::TogglePointerHints => String::from("Click With the Keyboard"),
         Action::StageManagerToggleMain => String::from("Stage Manager: Toggle Main / Cast Strip"),
         Action::StageManagerPromoteParallel => {
             String::from("Stage Manager: Show Parallel on Stage")

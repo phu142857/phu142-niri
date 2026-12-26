@@ -560,6 +560,8 @@ pub enum Action {
     ToggleViewportZoom,
     /// Toggle built-in keyboard pointer mode (warpd-like).
     ToggleKeyboardPointer,
+    /// Toggle labels on things that can be clicked, to click them from the keyboard.
+    TogglePointerHints,
     /// Increase viewport zoom scale (while zoom is active).
     ViewportZoomIn,
     /// Decrease viewport zoom scale (while zoom is active).

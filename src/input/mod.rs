@@ -406,6 +406,18 @@ impl State {
 
         let mut consumed_by_a11y = false;
         use InputEvent::*;
+        // Clicking and scrolling changes what the labels point at.
+        if matches!(
+            event,
+            PointerButton { .. }
+                | PointerAxis { .. }
+                | TabletToolTip { .. }
+                | GestureSwipeBegin { .. }
+                | GesturePinchBegin { .. }
+                | TouchDown { .. }
+        ) {
+            self.close_pointer_hints();
+        }
         match event {
             DeviceAdded { device } => self.on_device_added(device),
             DeviceRemoved { device } => self.on_device_removed(device),
@@ -906,6 +918,21 @@ impl State {
                     return ShouldInterceptResult::InterceptOnly;
                 }
 
+                // Labels take plain keys. Binds keep working, and close the labels.
+                let hint_key = raw
+                    .first()
+                    .copied()
+                    .or(modified)
+                    .filter(|key| this.niri.pointer_hints.takes_key(*key));
+                if let Some(key) = hint_key {
+                    let is_plain = modifiers.difference(Modifiers::SHIFT).is_empty();
+                    if pressed && is_plain && !this.niri.is_locked() {
+                        this.pointer_hints_handle_key(key, modifiers.contains(Modifiers::SHIFT));
+                        this.niri.suppressed_keys.insert(key_code);
+                        return ShouldInterceptResult::InterceptOnly;
+                    }
+                }
+
                 // The lock screen needs the keyboard to unlock.
                 if this.niri.keyboard_pointer.active && !this.niri.is_locked() {
                     let keyboard_pointer_key = raw.first().copied().or(modified);
@@ -1234,6 +1261,11 @@ impl State {
 
         if let Some(touch) = self.niri.seat.get_touch() {
             touch.cancel(self);
+        }
+
+        // Whatever the action does, the labels won't match the screen after it.
+        if action != Action::TogglePointerHints {
+            self.close_pointer_hints();
         }
 
         match action {
@@ -3061,6 +3093,9 @@ impl State {
             }
             Action::ToggleKeyboardPointer => {
                 self.toggle_keyboard_pointer();
+            }
+            Action::TogglePointerHints => {
+                self.toggle_pointer_hints();
             }
             Action::ViewportZoomIn => {
                 self.niri.viewport_zoom_in();

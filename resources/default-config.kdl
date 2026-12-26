@@ -458,6 +458,9 @@ binds {
     Mod+Shift+Z { toggle-viewport-zoom; }
     Mod+Alt+Return { toggle-keyboard-pointer; }
 
+    // Label everything that looks clickable. Type a label to click, hold Shift for a right click.
+    Mod+Alt+Space repeat=false { toggle-pointer-hints; }
+
     // Next, we've got our standard set of binds to close, focus, and move windows.
     Mod+Q repeat=false { close-window; }
     Alt+F4 repeat=false { close-window; }
