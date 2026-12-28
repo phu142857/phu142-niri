@@ -41,10 +41,17 @@ const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
 const FONT: &str = "JetBrains Mono, monospace bold 13px";
-const TAG_HEIGHT: i32 = 22;
-const TAG_PADDING: i32 = 7;
+const TAG_HEIGHT: i32 = 20;
+const TAG_PADDING: i32 = 6;
 const CHAR_WIDTH: i32 = 9;
-const TAG_RADIUS: i32 = 7;
+const TAG_RADIUS: i32 = 6;
+/// The arrow from a label to its target.
+const ARROW_LENGTH: i32 = 8;
+const ARROW_WIDTH: i32 = 10;
+/// Half of the border is outside of the label.
+const BORDER_WIDTH: f64 = 2.5;
+/// How far the arrow reaches into the target.
+const ARROW_OVERLAP: f64 = 2.;
 /// Darkens the screen a little so that labels stand out.
 const DIM_COLOR: [f32; 4] = [0., 0., 0., 0.2];
 /// Opacity of the part of a label that is already typed.
@@ -94,11 +101,13 @@ struct Tag {
     /// Where to click.
     target: Point<f64, Logical>,
     geometry: Rectangle<i32, Logical>,
+    /// End of the arrow, unless the label is right on the target.
+    arrow: Option<Point<i32, Logical>>,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Style {
-    active: Color,
+    border: Color,
     background: Color,
     text: Color,
 }
@@ -216,6 +225,36 @@ impl PointerHints {
     }
 }
 
+impl Tag {
+    /// Corners of the arrow, starting with the tip.
+    fn arrow(&self) -> Option<[Point<f64, Logical>; 3]> {
+        let tip = self.arrow?.to_f64();
+        let geo = self.geometry.to_f64();
+        let (right, bottom) = (geo.loc.x + geo.size.w, geo.loc.y + geo.size.h);
+        let half = f64::from(ARROW_WIDTH) / 2.;
+
+        // The base stays on the straight part of the side.
+        let along = |v: f64, from: f64, to: f64| {
+            let margin = f64::from(TAG_RADIUS - 2) + half;
+            v.clamp(from + margin, (to - margin).max(from + margin))
+        };
+        let (x, y) = (
+            along(tip.x, geo.loc.x, right),
+            along(tip.y, geo.loc.y, bottom),
+        );
+        let (a, b) = if tip.x >= right {
+            ((right, y - half), (right, y + half))
+        } else if tip.x < geo.loc.x {
+            ((geo.loc.x, y - half), (geo.loc.x, y + half))
+        } else if tip.y >= bottom {
+            ((x - half, bottom), (x + half, bottom))
+        } else {
+            ((x - half, geo.loc.y), (x + half, geo.loc.y))
+        };
+        Some([tip, Point::from(a), Point::from(b)])
+    }
+}
+
 impl Hints {
     fn visible(&self) -> impl Iterator<Item = &Tag> {
         self.tags
@@ -279,7 +318,7 @@ impl Hints {
             cr.set_source_rgba(r, g, b, a * f64::from(alpha));
         };
         let Style {
-            active,
+            border,
             background,
             text,
         } = self.style;
@@ -287,9 +326,29 @@ impl Hints {
         for tag in self.visible() {
             let geo = tag.geometry.to_f64();
 
-            // Half a pixel inside, so that the border is sharp.
-            let (x, y) = (geo.loc.x + 0.5, geo.loc.y + 0.5);
-            let (w, h) = (geo.size.w - 1., geo.size.h - 1.);
+            // Thicker when a label moves the pointer instead of clicking.
+            cr.set_line_width(if self.hand_over {
+                BORDER_WIDTH * 2.
+            } else {
+                BORDER_WIDTH
+            });
+            cr.set_line_join(cairo::LineJoin::Round);
+
+            let draw_arrow = |[tip, a, b]: [Point<f64, Logical>; 3]| {
+                cr.move_to(tip.x, tip.y);
+                cr.line_to(a.x, a.y);
+                cr.line_to(b.x, b.y);
+                cr.close_path();
+            };
+            let arrow = tag.arrow();
+            if let Some(arrow) = arrow {
+                draw_arrow(arrow);
+                set_color(border, 1.);
+                cr.stroke()?;
+            }
+
+            let (x, y) = (geo.loc.x, geo.loc.y);
+            let (w, h) = (geo.size.w, geo.size.h);
             let r = f64::from(TAG_RADIUS);
             cr.new_sub_path();
             cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.);
@@ -297,12 +356,19 @@ impl Hints {
             cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
             cr.arc(x + r, y + r, r, PI, PI + FRAC_PI_2);
             cr.close_path();
+            // Remove the arrow border below, it would show through.
+            cr.set_operator(cairo::Operator::Source);
             set_color(background, 1.);
             cr.fill_preserve()?;
-            set_color(active, 1.);
-            // Thicker when a label moves the pointer instead of clicking.
-            cr.set_line_width(if self.hand_over { 2. } else { 1. });
+            cr.set_operator(cairo::Operator::Over);
+            set_color(border, 1.);
             cr.stroke()?;
+
+            if let Some(arrow) = arrow {
+                draw_arrow(arrow);
+                set_color(background, 1.);
+                cr.fill()?;
+            }
 
             layout.set_text(&tag.label.to_uppercase());
             let attrs = AttrList::new();
@@ -385,34 +451,32 @@ fn place_tags(targets: &[Area], size: Size<i32, Logical>, symbols: &str) -> Vec<
             TAG_HEIGHT,
         ));
 
-        // Put the label where it hides the least, preferably to the left like a list marker.
+        // Put the label a bit away from its target, with an arrow to it. To the left it's like a
+        // list marker, the other places are for when this one hides too much. The last number says
+        // how much more must be hidden to go there.
         let (w, h) = (f64::from(tag_size.w), f64::from(tag_size.h));
-        let (left, right) = (area.x + w / 2. - 4., area.x + area.w - w / 2. + 4.);
-        let (above, below) = (area.y - h / 2. + 4., area.y + area.h + h / 2. - 4.);
+        let arrow = f64::from(ARROW_LENGTH);
+        let (left, right) = (area.x + ARROW_OVERLAP, area.x + area.w - ARROW_OVERLAP);
+        let (top, bottom) = (area.y + ARROW_OVERLAP, area.y + area.h - ARROW_OVERLAP);
+        // Places above and below can move sideways, the arrow still points at the middle.
+        let shift = w / 2. - f64::from(TAG_RADIUS + ARROW_WIDTH / 2);
+        let (above, below) = (top - arrow - h / 2., bottom + arrow + h / 2.);
         let spots = [
-            (area.x - w / 2. + 3., y),
-            (area.x + area.w + w / 2. - 3., y),
-            (left, above),
-            (left, below),
-            (right, above),
-            (right, below),
-            (left.min(x), y),
-            (x, y),
+            ((left - arrow - w / 2., y), (left, y), 0.),
+            ((x, below), (x, bottom), 60.),
+            ((x - shift, below), (x, bottom), 70.),
+            ((x + shift, below), (x, bottom), 70.),
+            ((x, above), (x, top), 80.),
+            ((x - shift, above), (x, top), 90.),
+            ((x + shift, above), (x, top), 90.),
+            ((right + arrow + w / 2., y), (right, y), 60.),
         ];
-        // There's plenty of space inside of big targets.
-        let spots = if area.h > h * 3. {
-            &spots[7..]
-        } else {
-            &spots[..]
-        };
 
-        let place = |&(x, y): &(f64, f64)| {
-            let loc = Point::from((
-                ((x - w / 2.).round() as i32).clamp(0, (size.w - tag_size.w).max(0)),
-                ((y - h / 2.).round() as i32).clamp(0, (size.h - tag_size.h).max(0)),
-            ));
+        let place = |(x, y): (f64, f64)| {
+            let loc = Point::from(((x - w / 2.).round() as i32, (y - h / 2.).round() as i32));
             Rectangle::new(loc, tag_size)
         };
+        let screen = Rectangle::from_size(size);
         let hidden = |geo: &Rectangle<i32, Logical>| {
             let geo = geo.to_f64();
             let overlap = |other: Rectangle<f64, Logical>| {
@@ -429,19 +493,37 @@ fn place_tags(targets: &[Area], size: Size<i32, Logical>, symbols: &str) -> Vec<
             let tags = tags.iter().map(|tag| overlap(tag.geometry.to_f64()) * 20.);
             targets.chain(tags).sum::<f64>()
         };
-        let geometry = spots
+        // There's plenty of space inside of big targets.
+        let is_big = area.h > h * 3.;
+        let (geometry, arrow) = spots
             .iter()
-            .map(place)
-            .enumerate()
-            // Small differences aren't worth an unusual place.
-            .min_by_key(|(i, geo)| hidden(geo) as i32 + *i as i32 * 12)
-            .map(|(_, geo)| geo)
-            .unwrap();
+            .filter(|_| !is_big)
+            .map(|&(center, tip, penalty)| {
+                // Near an edge of the screen, move along the side that has the arrow.
+                let mut geo = place(center);
+                if center.1 == y {
+                    geo.loc.y = geo.loc.y.clamp(0, (size.h - tag_size.h).max(0));
+                } else {
+                    geo.loc.x = geo.loc.x.clamp(0, (size.w - tag_size.w).max(0));
+                }
+                (geo, tip, penalty)
+            })
+            .filter(|(geo, _, _)| screen.contains_rect(*geo))
+            .map(|(geo, tip, penalty)| (geo, tip, hidden(&geo) + penalty))
+            .min_by(|(_, _, a), (_, _, b)| a.total_cmp(b))
+            .map(|(geo, tip, _)| (geo, Some(Point::from(tip).to_i32_round())))
+            .unwrap_or_else(|| {
+                let mut geo = place((x, y));
+                geo.loc.x = geo.loc.x.clamp(0, (size.w - tag_size.w).max(0));
+                geo.loc.y = geo.loc.y.clamp(0, (size.h - tag_size.h).max(0));
+                (geo, None)
+            });
 
         tags.push(Tag {
             label,
             target: Point::from((x, y)),
             geometry,
+            arrow,
         });
     }
     tags
@@ -555,9 +637,7 @@ impl State {
         let hints_config = &config.pointer_hints;
         let tags = place_tags(&targets, output_geo.size, &hints_config.symbols);
         let style = Style {
-            active: hints_config
-                .active_color
-                .unwrap_or(config.layout.border.active_color),
+            border: hints_config.border_color,
             background: hints_config.background_color,
             text: hints_config.text_color,
         };
@@ -641,7 +721,7 @@ impl State {
 }
 
 impl Niri {
-    /// Takes a picture of an output without the pointer.
+    /// Takes a picture of an output without the pointer and the wallpaper.
     fn capture_for_hints(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -661,7 +741,9 @@ impl Niri {
             target: RenderTarget::Output,
             xray: None,
         };
+        self.hide_wallpaper = true;
         let elements = self.render_to_vec(ctx, output, false);
+        self.hide_wallpaper = false;
         let pixels = render_to_vec(
             renderer,
             size,
@@ -743,7 +825,7 @@ mod tests {
             typed: String::new(),
             hand_over: false,
             style: Style {
-                active: color,
+                border: color,
                 background: color,
                 text: color,
             },
@@ -765,6 +847,29 @@ mod tests {
                         assert!(!a.starts_with(b) && !b.starts_with(a), "{a} {b}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn arrows_point_at_targets() {
+        let targets: Vec<_> = (0..200)
+            .map(|i| {
+                let (x, y) = (f64::from(i * 97 % 1900), f64::from(i * 53 % 1050));
+                area(x, y, f64::from(16 + i % 90), 18.)
+            })
+            .collect();
+        let tags = place_tags(&targets, Size::from((1920, 1080)), "asdfghjklqwertyuiop");
+        assert_eq!(tags.len(), targets.len());
+        for (tag, area) in tags.iter().zip(&targets) {
+            let [tip, a, b] = tag.arrow().unwrap();
+            assert!(area.contains((tip.x, tip.y)), "{tip:?} {area:?}");
+            let geo = tag.geometry.to_f64();
+            assert!(!geo.contains(tip));
+            // The base is on a side of the label.
+            for p in [a, b] {
+                assert!(geo.loc.x <= p.x && p.x <= geo.loc.x + geo.size.w);
+                assert!(geo.loc.y <= p.y && p.y <= geo.loc.y + geo.size.h);
             }
         }
     }

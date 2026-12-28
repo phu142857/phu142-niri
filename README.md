@@ -198,7 +198,7 @@ Config reload live: sửa `config.kdl` và lưu — niri tự nạp lại (trừ
 
 ## Nhãn để click bằng bàn phím
 
-`Mod+Alt+Space` đặt một nhãn lên mọi thứ trông bấm được trên màn hình đang focus: nút, icon, link, ô nhập, thumbnail của Stage Manager. Gõ nhãn để click.
+`Mod+Alt+Space` đặt một nhãn lên mọi thứ trông bấm được trên màn hình đang focus: nút, icon, link, ô nhập, thumbnail của Stage Manager. Mũi tên của nhãn chỉ vào thứ sẽ được click. Gõ nhãn để click.
 
 ```kdl
 binds {
@@ -215,14 +215,14 @@ binds {
 
 Mục tiêu được đoán từ hình ảnh trên màn hình nên có thể sót một vài nút. Cách nhận diện dựa theo [wl-kbptr](https://github.com/moverest/wl-kbptr), không cần OpenCV.
 
-Nền nhãn dùng blur của niri, theo block `blur { }` chung. Các tuỳ chọn, tất cả đều có thể bỏ qua:
+Các tuỳ chọn, tất cả đều có thể bỏ qua. Nếu `background-color` trong suốt một phần (ví dụ `"#10141699"`), nền nhãn có blur theo block `blur { }` chung:
 
 ```kdl
 pointer-hints {
     symbols "asdfghjklqwertyuiopzxcvbnm" // chữ dùng làm nhãn, dễ gõ trước
-    active-color "#accdc5"               // viền; mặc định theo màu border của layout (DMS)
-    background-color "#10141699"
-    text-color "#ffffff"
+    background-color "#ffd43b"           // nhãn và mũi tên
+    border-color "#161200"               // viền quanh nhãn và mũi tên
+    text-color "#161200"
 }
 ```
 

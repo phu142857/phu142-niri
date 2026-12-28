@@ -318,8 +318,9 @@ impl MergeWith<ViewportZoomPart> for ViewportZoom {
 pub struct PointerHints {
     /// Characters used in labels, the most convenient ones first.
     pub symbols: String,
-    /// Color of label borders. Defaults to the active border color of the layout.
-    pub active_color: Option<Color>,
+    /// Color of the outline around labels and arrows.
+    pub border_color: Color,
+    /// Color of labels and arrows.
     pub background_color: Color,
     pub text_color: Color,
 }
@@ -328,9 +329,10 @@ impl Default for PointerHints {
     fn default() -> Self {
         Self {
             symbols: String::from("asdfghjklqwertyuiopzxcvbnm"),
-            active_color: None,
-            background_color: Color::from_rgba8_unpremul(16, 20, 22, 153),
-            text_color: Color::from_rgba8_unpremul(255, 255, 255, 255),
+            // Yellow with a dark outline stands out from both light and dark windows.
+            border_color: Color::from_rgba8_unpremul(22, 18, 0, 255),
+            background_color: Color::from_rgba8_unpremul(255, 212, 59, 255),
+            text_color: Color::from_rgba8_unpremul(22, 18, 0, 255),
         }
     }
 }
@@ -340,7 +342,7 @@ pub struct PointerHintsPart {
     #[knuffel(child, unwrap(argument))]
     pub symbols: Option<String>,
     #[knuffel(child)]
-    pub active_color: Option<Color>,
+    pub border_color: Option<Color>,
     #[knuffel(child)]
     pub background_color: Option<Color>,
     #[knuffel(child)]
@@ -363,8 +365,7 @@ impl MergeWith<PointerHintsPart> for PointerHints {
                 warn!("pointer-hints symbols must have at least 2 different characters");
             }
         }
-        merge_clone_opt!((self, part), active_color);
-        merge_clone!((self, part), background_color, text_color);
+        merge_clone!((self, part), border_color, background_color, text_color);
     }
 }
 

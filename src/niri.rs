@@ -504,6 +504,8 @@ pub struct Niri {
     pub keyboard_pointer: KeyboardPointerState,
     pub keyboard_pointer_timer: Option<RegistrationToken>,
     pub pointer_hints: PointerHints,
+    /// Set while taking a picture for the pointer hints, since a wallpaper has nothing to click.
+    pub hide_wallpaper: bool,
 }
 
 smithay::delegate_dispatch2!(State);
@@ -3254,6 +3256,7 @@ impl Niri {
             keyboard_pointer: KeyboardPointerState::default(),
             keyboard_pointer_timer: None,
             pointer_hints: PointerHints::new(),
+            hide_wallpaper: false,
         };
 
         niri.reset_pointer_inactivity_timer();
@@ -5548,6 +5551,10 @@ impl Niri {
             let mapped = self.mapped_layer_surfaces.get(surface)?;
 
             if for_backdrop != mapped.place_within_backdrop() {
+                return None;
+            }
+
+            if self.hide_wallpaper && layer == Layer::Background {
                 return None;
             }
 

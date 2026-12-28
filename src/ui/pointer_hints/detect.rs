@@ -13,7 +13,7 @@ const EDGE_LOW: i32 = 70;
 const MAX_WIDTH: f64 = 500.;
 const MAX_HEIGHT: f64 = 50.;
 const MIN_WIDTH: f64 = 7.;
-const MIN_HEIGHT: f64 = 3.;
+const MIN_HEIGHT: f64 = 2.5;
 
 /// Shapes inside of a target that are flatter than this are lines of an icon.
 const MIN_INNER_HEIGHT: f64 = 6.;
@@ -22,13 +22,84 @@ const SAME_CENTER: f64 = 8.;
 /// Square targets up to this size are icon buttons, their contents are a picture.
 const MAX_ICON: f64 = 40.;
 
+/// Buttons with a text are at least this wide, so that details of an icon don't count as one.
+const MIN_BUTTON_WIDTH: f64 = 32.;
+
 /// Shapes flatter than this are lines: bars of a menu icon, or underlines when they are long.
 const MAX_LINE_HEIGHT: f64 = 7.;
 const MAX_BAR_WIDTH: f64 = 40.;
-/// Widest gap between words of one line, relative to its height.
+/// Things narrower than this times their height are icons or single letters, wider ones are text.
+const MIN_TEXT_RATIO: f64 = 1.6;
+/// Widest gap between words of one line, relative to its height, and in logical pixels.
 const MAX_WORD_GAP: f64 = 0.35;
+const MAX_SHORT_GAP: f64 = 4.5;
+/// The same next to a longer text, which can't be mistaken for icons side by side.
+const MAX_TEXT_GAP: f64 = 0.5;
+/// The widest of these gaps next to something that could be an icon.
+const MAX_ICON_GAP: f64 = 5.5;
 /// Biggest difference between colors of words that belong together, out of 765.
 const MAX_WORD_COLOR_DIFF: i32 = 120;
+
+/// Difference between the strongest and the weakest channel from which a color isn't gray.
+const MIN_LINK_SATURATION: i32 = 60;
+
+/// Labels of icons can be shorter than other text, but they are still wider than icons.
+const MIN_LABEL_RATIO: f64 = 1.2;
+const MIN_LABEL_WIDTH: f64 = 19.;
+/// Widest gap between an icon and its label, and the biggest height of both.
+const MAX_LABEL_GAP: f64 = 12.;
+/// The same when there are no other icons to the left of it for this long, unlike in a toolbar.
+const MAX_LONE_LABEL_GAP: f64 = 17.;
+const MIN_LONE_GAP: f64 = 24.;
+const MAX_LABEL_HEIGHT: f64 = 32.;
+
+/// Icons can be as wide as a short word, but they should be closer to their label then.
+const MAX_WIDE_ICON: f64 = 28.;
+const MAX_WIDE_ICON_GAP: f64 = 8.;
+/// The same for an icon above its label, and the biggest distance between their centers.
+const MAX_ICON_ABOVE_GAP: f64 = 18.;
+const MAX_ICON_ABOVE_SHIFT: f64 = 4.;
+/// Labels below an icon are at most this wide.
+const MAX_LABEL_BELOW_WIDTH: f64 = 140.;
+
+/// Parts of an icon are this close to each other, and it isn't bigger than this in total.
+const MAX_PART_GAP: f64 = 3.;
+const MAX_JOINED_ICON: f64 = 30.;
+
+/// Limits for the arrow of a dropdown button.
+const MAX_CARET_WIDTH: f64 = 16.;
+const MAX_CARET_HEIGHT: f64 = 10.5;
+const MAX_CARET_GAP: f64 = 18.;
+
+/// Lone strokes up to this width are separators.
+const MAX_STROKE_WIDTH: f64 = 8.5;
+
+/// Limits for a counter after a label, and the least difference of its background out of 765.
+const MAX_BADGE_WIDTH: f64 = 36.;
+const MAX_BADGE_GAP: f64 = 17.;
+const MIN_BADGE_COLOR_DIFF: i32 = 15;
+
+/// Lines of a paragraph are at least this wide, except for the last one. Entries of a menu that are
+/// this close to each other usually aren't.
+const MIN_LINE_WIDTH: f64 = 120.;
+/// Width of a line relative to the widest one above it, at which the paragraph continues.
+const MIN_FULL_LINE: f64 = 0.7;
+/// Widest gap between lines of a paragraph, relative to their height.
+const MAX_LINE_GAP: f64 = 0.45;
+/// The same for lines that are too long to be in a menu, and the width from which they are.
+const MAX_LONG_LINE_GAP: f64 = 0.8;
+const LONG_LINE_WIDTH: f64 = 300.;
+
+/// Lone dots up to this size are bullets and status lights.
+const MAX_DOT: f64 = 10.5;
+
+/// Weakest contrast of a target, out of 765. Less is the shade of a panel.
+const MIN_CONTRAST: i32 = 60;
+
+/// Part of the surroundings of a target that may be uneven, more means that it's in a photo.
+const MAX_UNEVEN: f64 = 0.15;
+/// Difference between neighboring pixels at which they are uneven, out of 765.
+const UNEVEN_DIFF: i32 = 24;
 
 /// Rectangle in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,6 +113,36 @@ pub struct Area {
 impl Area {
     pub fn center(&self) -> (f64, f64) {
         (self.x + self.w / 2., self.y + self.h / 2.)
+    }
+
+    fn right(&self) -> f64 {
+        self.x + self.w
+    }
+
+    fn bottom(&self) -> f64 {
+        self.y + self.h
+    }
+
+    fn is_text(&self) -> bool {
+        self.w > self.h * MIN_TEXT_RATIO && self.h >= MAX_LINE_HEIGHT
+    }
+
+    /// Whether most of the smaller height is shared.
+    fn is_beside(&self, other: &Area) -> bool {
+        let overlap = self.bottom().min(other.bottom()) - self.y.max(other.y);
+        overlap >= self.h.min(other.h) * 0.6
+    }
+
+    /// Grows to include the other area.
+    fn include(&mut self, other: &Area) {
+        let (right, bottom) = (
+            self.right().max(other.right()),
+            self.bottom().max(other.bottom()),
+        );
+        self.x = self.x.min(other.x);
+        self.y = self.y.min(other.y);
+        self.w = right - self.x;
+        self.h = bottom - self.y;
     }
 
     pub fn contains(&self, (x, y): (f64, f64)) -> bool {
@@ -63,85 +164,608 @@ pub fn detect(pixels: &[u8], width: usize, height: usize, scale: f64) -> Vec<Are
     let mut mask = edges(&gray, width, height);
 
     let reach = |size: f64| (size * scale).round().max(1.) as usize;
-    dilate(&mut mask, width, height, reach(3.5), reach(2.5));
+    dilate(&mut mask, width, height, reach(3.5), reach(2.));
 
-    let targets = pick_targets(&shapes(&mask, width, height), scale);
-    let targets = targets
+    let picture = Picture {
+        pixels,
+        width,
+        height,
+        scale,
+    };
+    let mut targets: Vec<Target> = pick_targets(&shapes(&mask, width, height), scale)
         .into_iter()
-        .map(|(area, outer)| Word {
-            area,
-            outer,
-            ink: ink_color(pixels, width, height, scale, &area),
+        .filter(|shape| !is_divider(&shape.area) && !picture.is_photo(&shape.area))
+        .map(|shape| Target {
+            area: shape.area,
+            outer: shape.outer,
+            kind: if shape.has_text {
+                Kind::Button
+            } else {
+                Kind::Other
+            },
+            ink: picture.ink_color(&shape.area),
+            background: picture.background(&shape.area),
+            has_icon: false,
         })
         .collect();
-    join_bars(join_words(targets))
+
+    targets.retain(|target| color_diff(target.ink, target.background) >= MIN_CONTRAST);
+    let mut targets = join_words(join_icon_parts(join_bars(targets)));
+    targets.retain(|target| !picture.is_punctuation(&target.area));
+    let targets = join_paragraphs(drop_text_around_links(join_buttons(targets)));
+    drop_nested(targets)
+        .into_iter()
+        .map(|target| target.area)
+        .collect()
 }
 
-struct Word {
+#[derive(Debug)]
+struct Target {
     area: Area,
+    /// Index of the target around this one.
     outer: Option<usize>,
+    kind: Kind,
     ink: [i32; 3],
+    background: [i32; 3],
+    /// Whether it's a text along with its icon.
+    has_icon: bool,
+}
+
+impl Target {
+    /// Neither a text nor a button with one.
+    fn is_icon(&self) -> bool {
+        !self.area.is_text() && self.kind == Kind::Other && !self.has_icon
+    }
+
+    /// Also for icons that are as wide as a short word.
+    fn could_be_icon(&self) -> bool {
+        self.is_icon()
+            || (self.kind == Kind::Other && !self.has_icon && self.area.w <= MAX_WIDE_ICON)
+    }
+
+    fn is_label(&self) -> bool {
+        let area = &self.area;
+        self.kind == Kind::Other
+            && area.w > area.h * MIN_LABEL_RATIO
+            && area.w >= MIN_LABEL_WIDTH
+            && area.h >= MAX_LINE_HEIGHT
+    }
+
+    fn is_caret(&self) -> bool {
+        let area = &self.area;
+        self.kind == Kind::Other
+            && area.w <= MAX_CARET_WIDTH
+            && area.h <= MAX_CARET_HEIGHT
+            && area.w > area.h
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    /// Something with a text inside.
+    Button,
+    /// Several lines of text.
+    Paragraph,
+    Other,
+}
+
+/// Found by [`pick_targets`].
+struct Picked {
+    area: Area,
+    /// Index of the target around this one.
+    outer: Option<usize>,
+    has_text: bool,
+}
+
+fn is_divider(area: &Area) -> bool {
+    area.h < MAX_LINE_HEIGHT + 3. && area.w > MAX_BAR_WIDTH.max(area.h * 8.)
+}
+
+fn saturation(color: [i32; 3]) -> i32 {
+    color.iter().max().unwrap() - color.iter().min().unwrap()
 }
 
 fn color_diff(a: [i32; 3], b: [i32; 3]) -> i32 {
     a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum()
 }
 
-/// Color that stands out the most from the background of an area, the text color for words.
-fn ink_color(pixels: &[u8], width: usize, height: usize, scale: f64, area: &Area) -> [i32; 3] {
-    let x0 = ((area.x * scale) as usize).min(width - 1);
-    let y0 = ((area.y * scale) as usize).min(height - 1);
-    let x1 = (((area.x + area.w) * scale) as usize).clamp(x0 + 1, width);
-    let y1 = (((area.y + area.h) * scale) as usize).clamp(y0 + 1, height);
+struct Picture<'a> {
+    pixels: &'a [u8],
+    width: usize,
+    height: usize,
+    scale: f64,
+}
 
-    let at = |x: usize, y: usize| {
-        let p = &pixels[(y * width + x) * 4..];
+impl Picture<'_> {
+    fn at(&self, x: usize, y: usize) -> [i32; 3] {
+        let p = &self.pixels[(y * self.width + x) * 4..];
         [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])]
-    };
-    // The first pixel is outside of the shape, since shapes are thickened.
-    let background = at(x0, y0);
-    (y0..y1)
-        .flat_map(|y| (x0..x1).map(move |x| at(x, y)))
-        .max_by_key(|color| color_diff(*color, background))
-        .unwrap_or(background)
+    }
+
+    /// Bounds in pixels: left, top, right, bottom. The last two are exclusive.
+    fn bounds(&self, area: &Area) -> [usize; 4] {
+        let px = |v: f64| (v * self.scale).round() as usize;
+        let x0 = px(area.x).min(self.width - 1);
+        let y0 = px(area.y).min(self.height - 1);
+        let x1 = px(area.right()).clamp(x0 + 1, self.width);
+        let y1 = px(area.bottom()).clamp(y0 + 1, self.height);
+        [x0, y0, x1, y1]
+    }
+
+    /// The first pixel is outside of the shape, since shapes are thickened.
+    fn background(&self, area: &Area) -> [i32; 3] {
+        let [x0, y0, ..] = self.bounds(area);
+        self.at(x0, y0)
+    }
+
+    /// The usual color among the ones that stand out from the background, the text color for words.
+    fn ink_color(&self, area: &Area) -> [i32; 3] {
+        let [x0, y0, x1, y1] = self.bounds(area);
+        let background = self.background(area);
+        let colors = || {
+            (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .map(|(x, y)| self.at(x, y))
+        };
+        let contrast = colors().map(|c| color_diff(c, background)).max();
+        let contrast = contrast.unwrap_or(0);
+
+        // Edges of letters are smooth, so take the average of the strong pixels, and then only the
+        // ones around it. This way a period after a link doesn't matter.
+        let average = |keep: &dyn Fn([i32; 3]) -> bool| {
+            let (mut sum, mut count) = ([0; 3], 0);
+            for color in colors().filter(|color| keep(*color)) {
+                for (sum, value) in sum.iter_mut().zip(color) {
+                    *sum += value;
+                }
+                count += 1;
+            }
+            (count > 0).then(|| sum.map(|sum| sum / count))
+        };
+        let is_strong = |color| color_diff(color, background) * 100 >= contrast * 45;
+        let rough = average(&is_strong).unwrap_or(background);
+        average(&|color| is_strong(color) && color_diff(color, rough) < MAX_WORD_COLOR_DIFF)
+            .unwrap_or(rough)
+    }
+
+    /// Whether the area is a part of a photo. Things in an interface are on an even background,
+    /// while in a photo there's always something going on around.
+    fn is_photo(&self, area: &Area) -> bool {
+        let [x0, y0, x1, y1] = self.bounds(area);
+        let (x0, y0) = (x0.saturating_sub(1), y0.saturating_sub(1));
+        let (x1, y1) = (x1.min(self.width - 1), y1.min(self.height - 1));
+
+        let mut uneven = 0;
+        let mut total = 0;
+        let mut look = |line: &mut dyn Iterator<Item = [i32; 3]>| {
+            let mut prev = None;
+            for color in line {
+                if prev.is_some_and(|prev| color_diff(prev, color) > UNEVEN_DIFF) {
+                    uneven += 1;
+                }
+                total += 1;
+                prev = Some(color);
+            }
+        };
+        look(&mut (x0..=x1).map(|x| self.at(x, y0)));
+        look(&mut (x0..=x1).map(|x| self.at(x, y1)));
+        look(&mut (y0..=y1).map(|y| self.at(x0, y)));
+        look(&mut (y0..=y1).map(|y| self.at(x1, y)));
+        f64::from(uneven) > f64::from(total) * MAX_UNEVEN
+    }
+
+    /// Whether the area is a lone dash, tilde, bullet or slash.
+    fn is_punctuation(&self, area: &Area) -> bool {
+        if area.w <= MAX_DOT && area.h <= MAX_DOT && (area.w - area.h).abs() <= 2. {
+            return true;
+        }
+        if area.w <= MAX_STROKE_WIDTH && area.h > area.w * 1.3 {
+            return true;
+        }
+        if area.h >= MAX_LINE_HEIGHT || area.w < area.h * MIN_TEXT_RATIO {
+            return false;
+        }
+
+        // Three dots are a menu button though.
+        let [x0, y0, x1, y1] = self.bounds(area);
+        let (background, ink) = (self.at(x0, y0), self.ink_color(area));
+        let is_ink = |x: usize| {
+            (y0..y1).any(|y| {
+                let color = self.at(x, y);
+                color_diff(color, ink) < color_diff(color, background)
+            })
+        };
+        let dots = (x0 + 1..x1).filter(|x| is_ink(*x) && !is_ink(*x - 1));
+        dots.count() < 3
+    }
 }
 
 /// Joins words of the same color that follow each other on a line, like in "Pull requests". Links
 /// inside of a text have their own color, so they remain separate.
-fn join_words(mut words: Vec<Word>) -> Vec<Area> {
+fn join_words(mut words: Vec<Target>) -> Vec<Target> {
     words.sort_by(|a, b| a.area.x.total_cmp(&b.area.x));
 
-    let mut lines: Vec<Word> = Vec::new();
+    let mut lines: Vec<Target> = Vec::new();
     for word in words {
-        let (area, height) = (word.area, word.area.h);
+        let area = word.area;
         let line = lines.iter_mut().rev().find(|line| {
             let l = &line.area;
-            let gap = area.x - (l.x + l.w);
-            let overlap = (l.y + l.h).min(area.y + area.h) - l.y.max(area.y);
+            let gap = area.x - l.right();
+            let (low, high) = (l.h.min(area.h), l.h.max(area.h));
+            // Dashes in the middle of a line are flat, but they are a part of it too.
+            let is_dash = |a: &Area, text: &Area| {
+                a.h < MAX_LINE_HEIGHT
+                    && a.w > a.h * 1.3
+                    && text.is_text()
+                    && (a.center().1 - text.center().1).abs() < text.h * 0.2
+            };
+            let has_dash = is_dash(l, &area) || is_dash(&area, l);
+            let is_same_size = high <= low * 2. || has_dash;
+            let max_gap = match (l.is_text(), area.is_text()) {
+                (true, true) => high * MAX_TEXT_GAP,
+                _ if has_dash => high * MAX_TEXT_GAP,
+                (false, false) => (high * MAX_WORD_GAP).min(MAX_SHORT_GAP),
+                _ => (high * MAX_TEXT_GAP).min(MAX_ICON_GAP),
+            };
             // Not when one is inside of the other.
             line.outer == word.outer
+                && line.kind != Kind::Button
+                && word.kind != Kind::Button
                 && gap > -MIN_WIDTH
-                && gap <= l.h.min(height) * MAX_WORD_GAP
-                && overlap >= l.h.min(height) * 0.6
-                && l.h.max(height) <= l.h.min(height) * 2.
+                && gap <= max_gap
+                && l.is_beside(&area)
+                && is_same_size
                 && color_diff(line.ink, word.ink) <= MAX_WORD_COLOR_DIFF
         });
 
         if let Some(line) = line {
-            let l = &mut line.area;
-            let (right, bottom) = (
-                (l.x + l.w).max(area.x + area.w),
-                (l.y + l.h).max(area.y + area.h),
-            );
-            l.y = l.y.min(area.y);
-            l.w = right - l.x;
-            l.h = bottom - l.y;
+            line.area.include(&area);
         } else {
             lines.push(word);
         }
     }
+    lines
+}
 
-    lines.into_iter().map(|line| line.area).collect()
+/// Joins the parts of an icon, like the waves of a Wi-Fi one.
+fn join_icon_parts(targets: Vec<Target>) -> Vec<Target> {
+    let mut joined: Vec<Target> = Vec::new();
+    for mut target in targets {
+        // The new part may connect several others.
+        while let Some(idx) = joined.iter().position(|other| {
+            let (a, b) = (&target.area, &other.area);
+            let gap_x = (a.x - b.right()).max(b.x - a.right());
+            let gap_y = (a.y - b.bottom()).max(b.y - a.bottom());
+            let mut all = *a;
+            all.include(b);
+            // Parts beside each other could be letters.
+            target.outer == other.outer
+                && gap_x < 0.
+                && gap_y <= MAX_PART_GAP
+                && all.w <= MAX_JOINED_ICON
+                && all.h <= MAX_JOINED_ICON
+                && all.w <= all.h * MIN_TEXT_RATIO
+        }) {
+            target.area.include(&joined.swap_remove(idx).area);
+        }
+        joined.push(target);
+    }
+    joined
+}
+
+/// Joins things that make up a single button.
+fn join_buttons(targets: Vec<Target>) -> Vec<Target> {
+    let targets = join_tiles(targets);
+    // The first time may only join a short word, like the number in "12 Branches".
+    let targets = join_labels(join_labels(targets));
+    let targets = join_icons_above(targets);
+    join_ends(targets)
+}
+
+/// Joins an icon with a title and a subtitle to the right of it.
+fn join_tiles(mut targets: Vec<Target>) -> Vec<Target> {
+    let mut idx = 0;
+    while idx < targets.len() {
+        let icon = &targets[idx];
+        let i = icon.area;
+        let reach = (i.h / 2.).max(12.);
+        let is_line = |target: &Target| {
+            let gap = target.area.x - i.right();
+            target.outer == icon.outer
+                && target.is_label()
+                && (-1. ..=MAX_BADGE_GAP).contains(&gap)
+                && target.area.y > i.y - reach
+                && target.area.bottom() < i.bottom() + reach
+        };
+        let lines: Vec<usize> = if icon.could_be_icon() && i.h >= MAX_LINE_HEIGHT * 1.5 {
+            (0..targets.len())
+                .filter(|other| *other != idx && is_line(&targets[*other]))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        if let &[a, b] = &lines[..] {
+            let (a, b) = (targets[a].area, targets[b].area);
+            let gap = (a.y - b.bottom()).max(b.y - a.bottom());
+            let mut text = a;
+            text.include(&b);
+            if (a.x - b.x).abs() < 4.
+                && (-3. ..=a.h.min(b.h) * MAX_LONG_LINE_GAP).contains(&gap)
+                && (text.center().1 - i.center().1).abs() < 8.
+            {
+                let ink = targets[lines[0]].ink;
+                let tile = &mut targets[idx];
+                tile.area.include(&text);
+                tile.ink = ink;
+                tile.has_icon = true;
+                targets.remove(lines[1]);
+                targets.remove(lines[0]);
+                // Indices have changed. There's nothing to join with the tile itself.
+                idx = 0;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+    targets
+}
+
+/// Joins icons with the text to the right of them, since both do the same.
+fn join_labels(mut targets: Vec<Target>) -> Vec<Target> {
+    targets.sort_by(|a, b| a.area.x.total_cmp(&b.area.x));
+
+    let mut joined: Vec<Target> = Vec::new();
+    for target in targets {
+        let area = target.area;
+        let is_icon_of = |icon: &Target| {
+            let i = &icon.area;
+            let max_gap = if icon.is_icon() {
+                MAX_LONE_LABEL_GAP
+            } else {
+                MAX_WIDE_ICON_GAP
+            };
+            (target.is_label() && !target.has_icon)
+                && icon.could_be_icon()
+                && icon.outer == target.outer
+                && i.h >= MAX_LINE_HEIGHT
+                && i.h.max(area.h) <= MAX_LABEL_HEIGHT
+                && (-1. ..=max_gap).contains(&(area.x - i.right()))
+                && i.is_beside(&area)
+        };
+        // The closest one, unless it belongs to the text before it, like an arrow.
+        let icon = joined.iter().rposition(is_icon_of).filter(|idx| {
+            let i = &joined[*idx].area;
+            let gap = area.x - i.right();
+            !joined.iter().any(|before| {
+                let gap_before = i.x - before.area.right();
+                let is_close = (before.is_label() && gap_before < gap)
+                    || (gap > MAX_LABEL_GAP && gap_before < MIN_LONE_GAP);
+                gap_before > -1. && is_close && before.area.is_beside(i)
+            })
+        });
+        if let Some(icon) = icon {
+            let icon = &mut joined[icon];
+            // Something as low as the text could be a number, with the real icon before it.
+            let is_icon = icon.is_icon() && icon.area.h > area.h;
+            icon.area.include(&area);
+            icon.ink = target.ink;
+            icon.has_icon = is_icon;
+        } else {
+            joined.push(target);
+        }
+    }
+    joined
+}
+
+/// Joins icons with the text below them.
+fn join_icons_above(targets: Vec<Target>) -> Vec<Target> {
+    let (icons, mut joined): (Vec<_>, Vec<_>) = targets
+        .into_iter()
+        .partition(|target| target.could_be_icon());
+    for icon in icons {
+        let i = icon.area;
+        let label = joined.iter_mut().find(|label| {
+            let area = &label.area;
+            label.is_label()
+                && !label.has_icon
+                && label.outer == icon.outer
+                && i.w >= MAX_LINE_HEIGHT * 2.
+                && i.h >= MAX_LINE_HEIGHT * 1.5
+                && area.w <= MAX_LABEL_BELOW_WIDTH
+                && area.h <= MAX_LABEL_HEIGHT
+                && (i.center().0 - area.center().0).abs() <= MAX_ICON_ABOVE_SHIFT
+                && (-1. ..=MAX_ICON_ABOVE_GAP).contains(&(area.y - i.bottom()))
+        });
+        if let Some(label) = label {
+            label.area.include(&i);
+            label.has_icon = true;
+        } else {
+            joined.push(icon);
+        }
+    }
+    joined
+}
+
+/// Joins texts with what is at the end of a button: the arrow of a dropdown or a counter.
+fn join_ends(mut targets: Vec<Target>) -> Vec<Target> {
+    targets.sort_by(|a, b| a.area.x.total_cmp(&b.area.x));
+
+    let mut joined: Vec<Target> = Vec::new();
+    for target in targets {
+        let area = target.area;
+        let is_short = area.w <= MAX_BADGE_WIDTH && target.kind == Kind::Other && !target.has_icon;
+        let label = joined.iter_mut().rev().find(|label| {
+            let l = &label.area;
+            let gap = area.x - l.right();
+            let is_badge = is_short
+                && gap <= MAX_BADGE_GAP
+                && color_diff(label.background, target.background) >= MIN_BADGE_COLOR_DIFF;
+            (label.is_label() || label.has_icon)
+                && label.kind == Kind::Other
+                && label.outer == target.outer
+                && l.h <= MAX_LABEL_HEIGHT
+                && gap > -1.
+                && l.is_beside(&area)
+                && ((target.is_caret() && gap <= MAX_CARET_GAP) || is_badge)
+        });
+        if let Some(label) = label {
+            label.area.include(&area);
+        } else {
+            joined.push(target);
+        }
+    }
+    joined
+}
+
+/// Drops the pieces of a text between its links.
+fn drop_text_around_links(targets: Vec<Target>) -> Vec<Target> {
+    let is_link = |target: &Target| saturation(target.ink) >= MIN_LINK_SATURATION;
+    let keep: Vec<bool> = targets
+        .iter()
+        .map(|target| {
+            let area = &target.area;
+            target.kind == Kind::Button
+                || is_link(target)
+                || !targets.iter().any(|link| {
+                    let gap = (area.x - link.area.right()).max(link.area.x - area.right());
+                    link.kind != Kind::Button
+                        && link.area.is_text()
+                        && is_link(link)
+                        && link.outer == target.outer
+                        && gap > -MIN_WIDTH
+                        && gap <= link.area.h * MAX_TEXT_GAP
+                        && link.area.is_beside(area)
+                })
+        })
+        .collect();
+    targets
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(target, keep)| keep.then_some(target))
+        .collect()
+}
+
+/// Joins lines of a paragraph.
+fn join_paragraphs(mut lines: Vec<Target>) -> Vec<Target> {
+    struct Paragraph {
+        target: Target,
+        last: Area,
+    }
+
+    lines.sort_by(|a, b| a.area.y.total_cmp(&b.area.y));
+
+    let mut joined: Vec<Paragraph> = Vec::new();
+    for line in lines {
+        let area = line.area;
+        let above = joined.iter_mut().rev().find(|above| {
+            let last = &above.last;
+            let (low, high) = (last.h.min(area.h), last.h.max(area.h));
+            let gap = area.y - last.bottom();
+            let max_gap = if last.w >= LONG_LINE_WIDTH {
+                MAX_LONG_LINE_GAP
+            } else {
+                MAX_LINE_GAP
+            };
+            last.is_text()
+                && above.target.kind != Kind::Button
+                && line.kind != Kind::Button
+                && last.w >= MIN_LINE_WIDTH
+                && last.w >= above.target.area.w * MIN_FULL_LINE
+                && above.target.outer == line.outer
+                && (last.x - area.x).abs() < 4.
+                && high <= low * 1.4
+                && gap > -low / 2.
+                && gap <= low * max_gap
+                && color_diff(above.target.ink, line.ink) <= MAX_WORD_COLOR_DIFF
+        });
+        if let Some(above) = above {
+            above.target.area.include(&area);
+            above.target.kind = Kind::Paragraph;
+            above.last = area;
+        } else {
+            joined.push(Paragraph {
+                target: line,
+                last: area,
+            });
+        }
+    }
+    joined.into_iter().map(|p| p.target).collect()
+}
+
+/// Decides between targets and the ones inside of them.
+///
+/// A button with a text is one target, even when the text isn't in its center. But when there are
+/// several things inside, then the thing around them is a panel.
+fn drop_nested(targets: Vec<Target>) -> Vec<Target> {
+    #[derive(Default)]
+    struct Inside {
+        labels: usize,
+        icons: usize,
+    }
+
+    let is_inside = |a: &Area, b: &Area| {
+        a.w * a.h < b.w * b.h
+            && a.x > b.x - 2.
+            && a.y > b.y - 2.
+            && a.right() < b.right() + 2.
+            && a.bottom() < b.bottom() + 2.
+    };
+    let is_text =
+        |target: &Target| (target.area.is_text() && !target.is_caret()) || target.has_icon;
+    let inside: Vec<Inside> = targets
+        .iter()
+        .map(|outer| {
+            let mut inside = Inside::default();
+            for target in &targets {
+                if is_inside(&target.area, &outer.area) {
+                    if is_text(target) {
+                        inside.labels += 1;
+                    } else {
+                        inside.icons += 1;
+                    }
+                }
+            }
+            inside
+        })
+        .collect();
+    let is_panel = |idx: usize| {
+        let Inside { labels, icons } = inside[idx];
+        match targets[idx].kind {
+            Kind::Paragraph => labels + icons > 0,
+            _ => labels > 1 || (labels == 0 && icons > 1),
+        }
+    };
+
+    let keep: Vec<bool> = targets
+        .iter()
+        .enumerate()
+        .map(|(idx, target)| {
+            !is_panel(idx)
+                && !targets.iter().enumerate().any(|(outer_idx, outer)| {
+                    if !is_inside(&target.area, &outer.area) || is_panel(outer_idx) {
+                        return false;
+                    }
+                    if is_text(target) || inside[outer_idx].labels == 0 {
+                        return true;
+                    }
+                    // Icons beside the only text can be separate buttons, like the one that closes
+                    // a tab. But the first one, or an arrow, belongs to the text.
+                    let text = targets
+                        .iter()
+                        .find(|text| is_text(text) && is_inside(&text.area, &outer.area));
+                    text.is_some_and(|text| {
+                        let is_before = target.area.x < text.area.x;
+                        target.is_caret() || (is_before && !text.has_icon)
+                    })
+                })
+        })
+        .collect();
+    targets
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(target, keep)| keep.then_some(target))
+        .collect()
 }
 
 /// Canny edge detection.
@@ -359,31 +983,34 @@ fn shapes(mask: &[bool], width: usize, height: usize) -> Vec<Shape> {
 }
 
 /// Joins the stacked bars of a menu icon.
-fn join_bars(mut areas: Vec<Area>) -> Vec<Area> {
-    areas.sort_by(|a, b| a.y.total_cmp(&b.y));
+fn join_bars(mut targets: Vec<Target>) -> Vec<Target> {
+    targets.sort_by(|a, b| a.area.y.total_cmp(&b.area.y));
 
-    let mut joined: Vec<(Area, f64)> = Vec::new();
-    for area in areas {
+    // Along with the height of the last bar, or zero for everything else.
+    let mut joined: Vec<(Target, f64)> = Vec::new();
+    for target in targets {
+        let area = target.area;
         let is_bar = area.h < MAX_LINE_HEIGHT && area.w > area.h * 2.;
         let above = joined.iter_mut().rev().find(|(above, bar_height)| {
+            let above = &above.area;
             is_bar
                 && *bar_height > 0.
                 && (above.x - area.x).abs() < 2.
                 && (above.w - area.w).abs() < 2.
-                && area.y - (above.y + above.h) < MAX_LINE_HEIGHT
+                && area.y - above.bottom() < MAX_LINE_HEIGHT
         });
         if let Some((above, _)) = above {
-            above.h = area.y + area.h - above.y;
+            above.area.include(&area);
         } else {
-            joined.push((area, if is_bar { area.h } else { 0. }));
+            joined.push((target, if is_bar { area.h } else { 0. }));
         }
     }
-    joined.into_iter().map(|(area, _)| area).collect()
+    joined.into_iter().map(|(target, _)| target).collect()
 }
 
-/// Picks shapes that look clickable, along with the index of the target around each.
-fn pick_targets(shapes: &[Shape], scale: f64) -> Vec<(Area, Option<usize>)> {
-    let mut targets: Vec<(Area, Option<usize>)> = Vec::new();
+/// Picks shapes that look clickable.
+fn pick_targets(shapes: &[Shape], scale: f64) -> Vec<Picked> {
+    let mut targets: Vec<Picked> = Vec::new();
     // Index of the innermost target at or around each shape.
     let mut around: Vec<Option<usize>> = Vec::with_capacity(shapes.len());
 
@@ -402,16 +1029,27 @@ fn pick_targets(shapes: &[Shape], scale: f64) -> Vec<(Area, Option<usize>)> {
             && area.h < MAX_HEIGHT
             && (area.h >= MAX_LINE_HEIGHT || area.w < MAX_BAR_WIDTH);
         let is_new = outer.map_or(true, |outer| {
-            let outer = &targets[outer].0;
+            let outer = &mut targets[outer];
+            // Holes of letters are never wide.
+            outer.has_text |= area.is_text() && outer.area.w >= MIN_BUTTON_WIDTH;
+
+            let outer = &outer.area;
             let ((x, y), (ox, oy)) = (area.center(), outer.center());
-            let same_center = (x - ox).abs() < SAME_CENTER && (y - oy).abs() < SAME_CENTER;
+            // A word in the middle can still be only a part of the text.
+            let is_word = area.is_text() && area.w < outer.w * 0.75;
+            let same_center =
+                !is_word && (x - ox).abs() < SAME_CENTER && (y - oy).abs() < SAME_CENTER;
             let in_icon = (outer.w - outer.h).abs() < 5. && outer.w < MAX_ICON;
             area.h > MIN_INNER_HEIGHT && !same_center && !in_icon
         });
 
         if fits && is_new {
             around.push(Some(targets.len()));
-            targets.push((area, outer));
+            targets.push(Picked {
+                area,
+                outer,
+                has_text: false,
+            });
         } else {
             around.push(outer);
         }
@@ -429,9 +1067,9 @@ mod tests {
     const BLACK: [u8; 3] = [0, 0, 0];
     const BLUE: [u8; 3] = [40, 80, 220];
 
-    struct Picture(Vec<u8>);
+    struct TestPicture(Vec<u8>);
 
-    impl Picture {
+    impl TestPicture {
         fn new() -> Self {
             Self(vec![255; WIDTH * HEIGHT * 4])
         }
@@ -485,7 +1123,7 @@ mod tests {
 
     #[test]
     fn empty_picture_has_no_targets() {
-        assert_near(&Picture::new().centers(), &[]);
+        assert_near(&TestPicture::new().centers(), &[]);
         assert!(detect(&[], 0, 0, 1.).is_empty());
         assert!(detect(&[0; 16], 2, 2, 1.).is_empty());
         assert!(detect(&[0; 16], 1920, 1080, 1.).is_empty());
@@ -493,7 +1131,7 @@ mod tests {
 
     #[test]
     fn button_is_one_target_with_its_text() {
-        let mut p = Picture::new();
+        let mut p = TestPicture::new();
         p.outline(100, 100, 120, 32);
         p.word(140, 110, 5, BLACK);
         assert_near(&p.centers(), &[(160, 116)]);
@@ -501,7 +1139,7 @@ mod tests {
 
     #[test]
     fn buttons_in_a_big_panel_are_separate() {
-        let mut p = Picture::new();
+        let mut p = TestPicture::new();
         p.outline(20, 20, 700, 400);
         p.outline(100, 100, 120, 32);
         p.outline(300, 100, 120, 32);
@@ -510,22 +1148,20 @@ mod tests {
 
     #[test]
     fn links_are_separate_from_the_text_around() {
-        let mut p = Picture::new();
+        let mut p = TestPicture::new();
         let end = p.word(100, 100, 4, BLACK);
         let end = p.word(end + 5, 100, 6, BLACK);
         let link = end + 5;
         let end = p.word(link, 100, 5, BLUE);
         let end = p.word(end + 5, 100, 4, BLUE);
-        let text = (100 + link - 5) / 2;
-        assert_near(
-            &p.centers(),
-            &[(text as i32, 106), (((link + end) / 2) as i32, 106)],
-        );
+        p.word(end + 5, 100, 6, BLACK);
+        // There's nothing to click in the text itself.
+        assert_near(&p.centers(), &[(((link + end) / 2) as i32, 106)]);
     }
 
     #[test]
     fn menu_entries_are_separate() {
-        let mut p = Picture::new();
+        let mut p = TestPicture::new();
         let end = p.word(100, 100, 4, BLACK);
         p.word(end + 14, 100, 4, BLACK);
         assert_eq!(p.centers().len(), 2);
@@ -533,7 +1169,7 @@ mod tests {
 
     #[test]
     fn menu_icon_is_one_target_and_underline_is_none() {
-        let mut p = Picture::new();
+        let mut p = TestPicture::new();
         for i in 0..3 {
             p.fill(100, 100 + i * 7, 20, 2, BLACK);
         }
@@ -542,8 +1178,121 @@ mod tests {
     }
 
     #[test]
+    fn icon_and_its_label_are_one_target() {
+        let mut p = TestPicture::new();
+        for y in [100, 140] {
+            p.outline(100, y, 14, 14);
+            p.word(124, y + 1, 5, BLACK);
+        }
+        assert_near(&p.centers(), &[(131, 107), (131, 147)]);
+    }
+
+    #[test]
+    fn parts_of_a_button_are_one_target() {
+        // Icon above the text.
+        let mut p = TestPicture::new();
+        p.outline(120, 100, 20, 20);
+        p.word(107, 132, 6, BLACK);
+        assert_near(&p.centers(), &[(130, 122)]);
+
+        // Icon, title and subtitle.
+        let mut p = TestPicture::new();
+        p.outline(100, 100, 24, 24);
+        p.word(138, 96, 8, BLACK);
+        p.word(138, 114, 12, BLACK);
+        assert_near(&p.centers(), &[(166, 111)]);
+
+        // Icon, text and an arrow, with a border around them.
+        let mut p = TestPicture::new();
+        p.outline(100, 100, 160, 34);
+        p.outline(110, 110, 14, 14);
+        p.word(134, 111, 8, BLACK);
+        for i in 0..5 {
+            p.fill(230 + i, 114 + i, 2, 2, BLACK);
+            p.fill(239 - i, 114 + i, 2, 2, BLACK);
+        }
+        assert_near(&p.centers(), &[(180, 117)]);
+
+        // Icon made of two parts.
+        let mut p = TestPicture::new();
+        p.fill(100, 100, 18, 3, BLACK);
+        p.fill(104, 107, 10, 8, BLACK);
+        assert_near(&p.centers(), &[(109, 107)]);
+    }
+
+    #[test]
+    fn icon_with_a_number_and_a_label() {
+        let mut p = TestPicture::new();
+        p.outline(100, 100, 14, 14);
+        p.word(124, 101, 2, BLACK);
+        // In another color, so these aren't words of one text.
+        let end = p.word(146, 101, 8, [140, 140, 140]);
+        assert_near(&p.centers(), &[((100 + end as i32) / 2, 107)]);
+    }
+
+    #[test]
+    fn icons_side_by_side_are_separate() {
+        let mut p = TestPicture::new();
+        for x in [100, 124, 148] {
+            p.outline(x, 100, 14, 14);
+        }
+        assert_near(&p.centers(), &[(107, 107), (131, 107), (155, 107)]);
+    }
+
+    #[test]
+    fn dash_is_a_part_of_the_line() {
+        let mut p = TestPicture::new();
+        let end = p.word(100, 100, 6, BLACK);
+        p.fill(end + 5, 105, 6, 2, BLACK);
+        let end = p.word(end + 16, 100, 6, BLACK);
+        // Lone ones are nothing.
+        p.fill(400, 105, 6, 2, BLACK);
+        p.fill(500, 103, 5, 5, BLACK);
+        assert_near(&p.centers(), &[((100 + end as i32) / 2, 106)]);
+    }
+
+    #[test]
+    fn paragraph_is_one_target_but_a_list_is_not() {
+        let mut p = TestPicture::new();
+        for (i, letters) in [30, 28, 10].into_iter().enumerate() {
+            p.word(100, 100 + i * 17, letters, BLACK);
+        }
+        for i in 0..3 {
+            p.word(500, 100 + i * 24, 20, BLACK);
+        }
+        let centers = p.centers();
+        assert_near(&centers[..1], &[(219, 123)]);
+        assert_near(&centers[1..], &[(579, 106), (579, 130), (579, 154)]);
+    }
+
+    #[test]
+    fn button_with_an_icon_beside_its_text() {
+        let mut p = TestPicture::new();
+        // A tab with a button that closes it.
+        p.outline(100, 100, 200, 34);
+        p.word(120, 111, 8, BLACK);
+        p.outline(270, 110, 14, 14);
+        assert_near(&p.centers(), &[(200, 117), (277, 117)]);
+    }
+
+    #[test]
+    fn photo_has_no_targets() {
+        let mut p = TestPicture::new();
+        // Pseudorandom blocks.
+        let mut seed = 1u32;
+        for y in (0..HEIGHT).step_by(3) {
+            for x in (0..WIDTH).step_by(3) {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                p.fill(x, y, 3.min(WIDTH - x), 3, [(seed >> 24) as u8; 3]);
+            }
+        }
+        let count = p.centers().len();
+        assert!(count < 10, "{count}");
+    }
+
+    #[test]
     fn coordinates_are_logical() {
-        let mut p = Picture::new();
+        let mut p = TestPicture::new();
         p.outline(200, 200, 240, 64);
         let areas = detect(&p.0, WIDTH, HEIGHT, 2.);
         assert_eq!(areas.len(), 1);
