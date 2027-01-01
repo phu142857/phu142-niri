@@ -196,6 +196,25 @@ Config reload live: sửa `config.kdl` và lưu — niri tự nạp lại (trừ
 
 ---
 
+## Cửa sổ trong suốt nhưng chữ không mờ
+
+`opacity` của niri làm mờ cả chữ. Thêm `opacity-background-only` để chỉ phần nền tối trong suốt, còn chữ, nút và hình giữ nguyên độ đậm:
+
+```kdl
+window-rule {
+    opacity 0.7
+    opacity-background-only true
+
+    background-effect {
+        blur true
+    }
+}
+```
+
+Nền được nhận ra nhờ độ tối của từng điểm ảnh, nên tuỳ chọn này dành cho ứng dụng có giao diện tối. Cửa sổ nền sáng gần như không trong suốt.
+
+---
+
 ## Nhãn để click bằng bàn phím
 
 `Mod+Alt+Space` đặt một nhãn lên mọi thứ trông bấm được trên màn hình đang focus: nút, icon, link, ô nhập, thumbnail của Stage Manager. Mũi tên của nhãn chỉ vào thứ sẽ được click. Gõ nhãn để click.

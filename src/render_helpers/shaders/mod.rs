@@ -90,6 +90,7 @@ impl Shaders {
                 concat!(
                     include_str!("clipped_surface.frag"),
                     include_str!("rounding_alpha.frag"),
+                    include_str!("background_alpha.frag"),
                     "\nvec4 postprocess(vec4 color) { return color; }",
                 ),
                 &[
@@ -97,6 +98,8 @@ impl Shaders {
                     UniformName::new("geo_size", UniformType::_2f),
                     UniformName::new("corner_radius", UniformType::_4f),
                     UniformName::new("input_to_geo", UniformType::Matrix3x3),
+                    UniformName::new("no_clip", UniformType::_1f),
+                    UniformName::new("background_only", UniformType::_1f),
                 ],
             )
             .map_err(|err| {
@@ -109,6 +112,7 @@ impl Shaders {
                 concat!(
                     include_str!("clipped_surface.frag"),
                     include_str!("rounding_alpha.frag"),
+                    include_str!("background_alpha.frag"),
                     include_str!("postprocess.frag"),
                 ),
                 &[
@@ -227,6 +231,7 @@ fn compile_resize_program(
     program.push_str(src);
     program.push_str(include_str!("resize_epilogue.frag"));
     program.push_str(include_str!("rounding_alpha.frag"));
+    program.push_str(include_str!("background_alpha.frag"));
 
     ShaderProgram::compile(
         renderer,
@@ -242,6 +247,7 @@ fn compile_resize_program(
             UniformName::new("niri_clamped_progress", UniformType::_1f),
             UniformName::new("niri_corner_radius", UniformType::_4f),
             UniformName::new("niri_clip_to_geometry", UniformType::_1f),
+            UniformName::new("niri_background_only", UniformType::_1f),
         ],
         &["niri_tex_prev", "niri_tex_next"],
     )

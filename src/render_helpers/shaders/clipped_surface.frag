@@ -26,7 +26,12 @@ uniform vec2 geo_size;
 uniform vec4 corner_radius;
 uniform mat3 input_to_geo;
 
+// These are zero unless set.
+uniform float no_clip;
+uniform float background_only;
+
 float niri_rounding_alpha(vec2 coords, vec2 size, vec4 corner_radius);
+vec4 niri_background_alpha(vec4 color, float alpha);
 vec4 postprocess(vec4 color);
 
 void main() {
@@ -40,16 +45,20 @@ void main() {
 
     color = postprocess(color);
 
-    if (coords_geo.x < 0.0 || 1.0 < coords_geo.x || coords_geo.y < 0.0 || 1.0 < coords_geo.y) {
+    if (background_only == 1.0)
+        color = niri_background_alpha(color, alpha);
+    else
+        color = color * alpha;
+
+    if (no_clip == 1.0) {
+        // Leave as is.
+    } else if (coords_geo.x < 0.0 || 1.0 < coords_geo.x || coords_geo.y < 0.0 || 1.0 < coords_geo.y) {
         // Clip outside geometry.
         color = vec4(0.0);
     } else {
         // Apply corner rounding inside geometry.
         color = color * niri_rounding_alpha(coords_geo.xy * geo_size, geo_size, corner_radius);
     }
-
-    // Apply final alpha and tint.
-    color = color * alpha;
 
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0)

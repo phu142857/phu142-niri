@@ -22,6 +22,10 @@ pub struct ClippedSurfaceRenderElement<R: NiriRenderer> {
     corner_radius: CornerRadius,
     geometry: Rectangle<f64, Logical>,
     scale: f32,
+    /// Whether to clip at all.
+    clip: bool,
+    /// Whether the alpha applies only to dark pixels.
+    background_only: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -44,7 +48,21 @@ impl<R: NiriRenderer> ClippedSurfaceRenderElement<R> {
             corner_radius,
             geometry,
             scale: scale.x as f32,
+            clip: true,
+            background_only: false,
         }
+    }
+
+    /// Applies the alpha of the element only to its dark pixels.
+    pub fn with_background_only(mut self, background_only: bool) -> Self {
+        self.background_only = background_only;
+        self
+    }
+
+    /// Draws the whole element, even outside of the geometry.
+    pub fn without_clipping(mut self) -> Self {
+        self.clip = false;
+        self
     }
 
     fn compute_uniforms(&self) -> Vec<Uniform<'static>> {
@@ -96,6 +114,11 @@ impl<R: NiriRenderer> ClippedSurfaceRenderElement<R> {
             Uniform::new("geo_size", geo_size),
             Uniform::new("corner_radius", <[f32; 4]>::from(self.corner_radius)),
             mat3_uniform("input_to_geo", input_to_geo),
+            Uniform::new("no_clip", if self.clip { 0f32 } else { 1. }),
+            Uniform::new(
+                "background_only",
+                if self.background_only { 1f32 } else { 0. },
+            ),
         ]
     }
 
@@ -182,6 +205,9 @@ impl<R: NiriRenderer> Element for ClippedSurfaceRenderElement<R> {
     ) -> DamageSet<i32, Physical> {
         // FIXME: radius changes need to cause damage.
         let damage = self.inner.damage_since(scale, commit);
+        if !self.clip {
+            return damage;
+        }
 
         // Intersect with geometry, since we're clipping by it.
         let mut geo = self.geometry.to_physical_precise_round(scale);
@@ -194,6 +220,9 @@ impl<R: NiriRenderer> Element for ClippedSurfaceRenderElement<R> {
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         let regions = self.inner.opaque_regions(scale);
+        if !self.clip {
+            return regions;
+        }
 
         // Intersect with geometry, since we're clipping by it.
         let mut geo = self.geometry.to_physical_precise_round(scale);
@@ -220,7 +249,14 @@ impl<R: NiriRenderer> Element for ClippedSurfaceRenderElement<R> {
     }
 
     fn alpha(&self) -> f32 {
-        self.inner.alpha()
+        let alpha = self.inner.alpha();
+        // Drawing uses the alpha of the inner element. This one only needs to be different to damage
+        // the element when background_only changes.
+        if self.background_only {
+            alpha * 0.999
+        } else {
+            alpha
+        }
     }
 
     fn kind(&self) -> Kind {

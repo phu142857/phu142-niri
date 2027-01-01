@@ -1226,6 +1226,9 @@ impl<W: LayoutElement> Tile<W> {
             alpha * (1. - p) + 1. * p
         };
 
+        let background_only =
+            win_alpha < 1. && self.window.rules().opacity_background_only == Some(true);
+
         // This is here rather than in render_offset() because render_offset() is currently assumed
         // by the code to be temporary. So, for example, interactive move will try to "grab" the
         // tile at its current render offset and reset the render offset to zero by cancelling the
@@ -1261,13 +1264,36 @@ impl<W: LayoutElement> Tile<W> {
 
         // Popups go on top, whether it's resize or not.
         if self.stage_manager_thumb.is_none() {
+            let shader = background_only
+                .then(|| ClippedSurfaceRenderElement::shader(ctx.renderer).cloned())
+                .flatten();
             self.window.render_popups(
                 ctx.r(),
                 window_render_loc,
                 scale,
                 win_alpha,
                 xray_pos,
-                &mut |elem| push(elem.into()),
+                &mut |elem| {
+                    let elem = match (elem, &shader) {
+                        // IME popups remain opaque.
+                        (LayoutElementRenderElement::Wayland(elem), Some(shader))
+                            if elem.alpha() < 1. =>
+                        {
+                            ClippedSurfaceRenderElement::new(
+                                elem,
+                                scale,
+                                area,
+                                shader.clone(),
+                                CornerRadius::default(),
+                            )
+                            .without_clipping()
+                            .with_background_only(true)
+                            .into()
+                        }
+                        (elem, _) => elem.into(),
+                    };
+                    push(elem)
+                },
             );
         }
 
@@ -1323,6 +1349,7 @@ impl<W: LayoutElement> Tile<W> {
                             radius,
                             clip_to_geometry,
                             win_alpha,
+                            background_only,
                         );
 
                         // We're drawing the resize shader, not the offscreen directly.
@@ -1402,10 +1429,25 @@ impl<W: LayoutElement> Tile<W> {
                                             source_geo,
                                             shader,
                                             thumb_radius,
-                                        ),
+                                        )
+                                        .with_background_only(background_only),
                                     );
                                 }
                             }
+                        }
+
+                        if let (true, Some(shader)) = (background_only, clip_shader.clone()) {
+                            return StageManagerThumbRenderElement::ClippedSurface(
+                                ClippedSurfaceRenderElement::new(
+                                    elem,
+                                    scale,
+                                    source_geo,
+                                    shader,
+                                    thumb_radius,
+                                )
+                                .without_clipping()
+                                .with_background_only(true),
+                            );
                         }
 
                         StageManagerThumbRenderElement::LayoutElement(
@@ -1494,9 +1536,19 @@ impl<W: LayoutElement> Tile<W> {
                                         shader.clone(),
                                         radius,
                                     )
+                                    .with_background_only(background_only)
                                     .into();
                                 }
                             }
+                        }
+
+                        if let (true, Some(shader)) = (background_only, clip_shader.clone()) {
+                            return ClippedSurfaceRenderElement::new(
+                                elem, scale, geo, shader, radius,
+                            )
+                            .without_clipping()
+                            .with_background_only(true)
+                            .into();
                         }
 
                         // Otherwise, render it normally.

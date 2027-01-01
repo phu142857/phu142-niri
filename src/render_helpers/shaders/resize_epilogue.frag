@@ -5,6 +5,11 @@ void main() {
 
     vec4 color = resize_color(coords_curr_geo, size_curr_geo);
 
+    if (niri_background_only == 1.0)
+        color = niri_background_alpha(color, niri_alpha);
+    else
+        color = color * niri_alpha;
+
     if (niri_clip_to_geometry == 1.0) {
         if (coords_curr_geo.x < 0.0 || 1.0 < coords_curr_geo.x
                 || coords_curr_geo.y < 0.0 || 1.0 < coords_curr_geo.y) {
@@ -15,8 +20,6 @@ void main() {
             color = color * niri_rounding_alpha(coords_curr_geo.xy * size_curr_geo.xy, size_curr_geo.xy, niri_corner_radius);
         }
     }
-
-    color = color * niri_alpha;
 
 #if defined(DEBUG_FLAGS)
     if (niri_tint == 1.0)

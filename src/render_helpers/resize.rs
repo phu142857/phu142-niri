@@ -32,6 +32,7 @@ impl ResizeRenderElement {
         corner_radius: CornerRadius,
         clip_to_geometry: bool,
         result_alpha: f32,
+        background_only: bool,
     ) -> Self {
         let curr_geo = area;
 
@@ -82,6 +83,7 @@ impl ResizeRenderElement {
             * Mat3::from_scale(size_next / tex_next_size * scale);
 
         let corner_radius = corner_radius.fit_to(curr_geo_size.x, curr_geo_size.y);
+        let background_only = if background_only { 1. } else { 0. };
         let clip_to_geometry = if clip_to_geometry { 1. } else { 0. };
 
         // Create the shader.
@@ -103,6 +105,7 @@ impl ResizeRenderElement {
                     Uniform::new("niri_clamped_progress", clamped_progress),
                     Uniform::new("niri_corner_radius", <[f32; 4]>::from(corner_radius)),
                     Uniform::new("niri_clip_to_geometry", clip_to_geometry),
+                    Uniform::new("niri_background_only", background_only),
                 ]),
                 HashMap::from([
                     (String::from("niri_tex_prev"), texture_prev),

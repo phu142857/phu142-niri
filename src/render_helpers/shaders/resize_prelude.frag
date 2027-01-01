@@ -25,6 +25,8 @@ uniform vec4 niri_corner_radius;
 uniform float niri_clip_to_geometry;
 
 uniform float niri_alpha;
+uniform float niri_background_only;
 uniform float niri_scale;
 
 float niri_rounding_alpha(vec2 coords, vec2 size, vec4 corner_radius);
+vec4 niri_background_alpha(vec4 color, float alpha);
